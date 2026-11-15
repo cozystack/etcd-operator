@@ -16,6 +16,7 @@ import (
 	"testing"
 
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/equality"
 
 	lll "github.com/cozystack/etcd-operator/api/v1alpha2"
 	"github.com/cozystack/etcd-operator/controllers"
@@ -53,7 +54,10 @@ func adoptFactsFixture(n int) ClusterFacts {
 // mirroring the live pods (data-dir subPath, persisted-URL initialCluster,
 // legacy token), and the status prefills that keep bootstrap from firing.
 func TestBuildAdoption_HappyPath(t *testing.T) {
-	plan := BuildAdoption("etcd", "ns", adoptSpecFixture(t), adoptFactsFixture(3), TranslateOptions{})
+	tols := []corev1.Toleration{{Key: "dedicated", Operator: corev1.TolerationOpEqual, Value: "etcd", Effect: corev1.TaintEffectNoSchedule}}
+	spec := adoptSpecFixture(t)
+	spec.PodTemplate.Spec.Tolerations = tols
+	plan := BuildAdoption("etcd", "ns", spec, adoptFactsFixture(3), TranslateOptions{})
 	if plan.Action != ActionAdopt {
 		t.Fatalf("Action = %s (errors %v)", plan.Action, plan.Errors)
 	}
@@ -71,6 +75,9 @@ func TestBuildAdoption_HappyPath(t *testing.T) {
 	}
 	if a.ClusterStatus.Observed == nil || a.ClusterStatus.Observed.Replicas != 3 {
 		t.Errorf("observed prefill = %+v", a.ClusterStatus.Observed)
+	}
+	if a.ClusterStatus.Observed != nil && !equality.Semantic.DeepEqual(a.ClusterStatus.Observed.Tolerations, tols) {
+		t.Errorf("observed tolerations = %+v, want %+v", a.ClusterStatus.Observed.Tolerations, tols)
 	}
 	if a.StatefulSetName != "etcd" || a.ConfigMapName != "etcd-cluster-state" || a.PDBName != "etcd" {
 		t.Errorf("legacy object names = %q/%q/%q", a.StatefulSetName, a.ConfigMapName, a.PDBName)
@@ -104,6 +111,9 @@ func TestBuildAdoption_HappyPath(t *testing.T) {
 		}
 		if ma.Member.Spec.Bootstrap {
 			t.Errorf("%s must not be a bootstrap seed", name)
+		}
+		if !equality.Semantic.DeepEqual(ma.Member.Spec.Tolerations, tols) {
+			t.Errorf("%s tolerations = %+v, want %+v", name, ma.Member.Spec.Tolerations, tols)
 		}
 		if !ma.Status.IsVoter || ma.Status.MemberID == "" || ma.Status.PodUID != "uid-"+name {
 			t.Errorf("%s status prefill = %+v", name, ma.Status)

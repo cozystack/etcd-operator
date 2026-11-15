@@ -3173,6 +3173,37 @@ func TestSpecEqualsObserved_OptionsMatter(t *testing.T) {
 	}
 }
 
+// TestSpecEqualsObserved_TolerationsMatter guards the latching of
+// spec.tolerations: without it a tolerations-only edit is never snapshotted
+// and never reaches newly-created members.
+func TestSpecEqualsObserved_TolerationsMatter(t *testing.T) {
+	cluster := &lll.EtcdCluster{
+		Spec: lll.EtcdClusterSpec{
+			Replicas: ptrInt32(3),
+			Version:  "3.5.17",
+			Storage:  lll.StorageSpec{Size: quickQty(t, "1Gi")},
+			Tolerations: []corev1.Toleration{
+				{Key: "dedicated", Operator: corev1.TolerationOpEqual, Value: "etcd", Effect: corev1.TaintEffectNoSchedule},
+			},
+		},
+		Status: lll.EtcdClusterStatus{
+			Observed: &lll.ObservedClusterSpec{
+				Replicas: 3,
+				Version:  "3.5.17",
+				Storage:  lll.StorageSpec{Size: quickQty(t, "1Gi")},
+			},
+		},
+	}
+	if specEqualsObserved(cluster) {
+		t.Fatalf("specEqualsObserved must return false when tolerations differ")
+	}
+
+	cluster.Status.Observed.Tolerations = append([]corev1.Toleration(nil), cluster.Spec.Tolerations...)
+	if !specEqualsObserved(cluster) {
+		t.Fatalf("specEqualsObserved must return true when tolerations match")
+	}
+}
+
 // TestBootstrap_PropagatesOptionsToSeed verifies the wiring of
 // spec.options onto the seed EtcdMember at cluster creation. The member
 // controller reads its own Spec.Options at buildPod time, so any
@@ -3496,6 +3527,7 @@ func TestScaleUp_PropagatesOptionsToNewMember(t *testing.T) {
 		AutoCompactionMode:      lll.AutoCompactionModePeriodic,
 		AutoCompactionRetention: "5m",
 	}
+	tols := []corev1.Toleration{{Key: "dedicated", Operator: corev1.TolerationOpEqual, Value: "etcd", Effect: corev1.TaintEffectNoSchedule}}
 
 	// Cluster targets 2 replicas; 1 ready voter already exists. scaleUp
 	// must create a fresh second member carrying Observed.Options.
@@ -3511,10 +3543,11 @@ func TestScaleUp_PropagatesOptionsToNewMember(t *testing.T) {
 			ClusterToken: "ns-test-x",
 			ClusterID:    "deadbeef",
 			Observed: &lll.ObservedClusterSpec{
-				Replicas: 2,
-				Version:  "3.5.17",
-				Storage:  lll.StorageSpec{Size: quickQty(t, "1Gi")},
-				Options:  opts,
+				Replicas:    2,
+				Version:     "3.5.17",
+				Storage:     lll.StorageSpec{Size: quickQty(t, "1Gi")},
+				Options:     opts,
+				Tolerations: tols,
 			},
 			ProgressDeadline: &metav1.Time{Time: metav1.Now().Add(time.Hour)},
 		},
@@ -3551,6 +3584,9 @@ func TestScaleUp_PropagatesOptionsToNewMember(t *testing.T) {
 	}
 	if !equality.Semantic.DeepEqual(fresh.Spec.Options, opts) {
 		t.Fatalf("scaled-up member Spec.Options = %+v; want %+v", fresh.Spec.Options, opts)
+	}
+	if !equality.Semantic.DeepEqual(fresh.Spec.Tolerations, tols) {
+		t.Fatalf("scaled-up member Spec.Tolerations = %+v; want %+v", fresh.Spec.Tolerations, tols)
 	}
 }
 
