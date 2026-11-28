@@ -10,8 +10,8 @@ For the operator's runtime behaviour see [concepts](concepts.md); for day-2 oper
 |---|---|
 | Kubernetes | 1.29+ recommended: CEL CRD validation went GA in 1.29 and the `quantity()` CEL extension (used by two of the operator's validation rules) was added in 1.28. 1.28 *may* work in practice because the CEL gate was beta-on-by-default from 1.25, but is not covered by CI. |
 | Default `StorageClass` | Each per-member PVC uses the namespace's default `StorageClass`. Override per-cluster via `spec.storage.storageClassName` (a string naming a specific `StorageClass`, or `""` to disable dynamic provisioning entirely). Immutable post-create — Kubernetes PVCs cannot have their StorageClass swapped in place. |
-| Go (build-from-source only) | 1.25+, matches `go.mod`'s `toolchain` directive. |
-| Docker / buildx (build-from-source only) | For producing the operator image. The Dockerfile uses `golang:1.25.10` for the builder and `gcr.io/distroless/static:nonroot` for runtime. |
+| Go (build-from-source only) | 1.27+, matches `go.mod`'s `toolchain` directive. |
+| Docker / buildx (build-from-source only) | For producing the operator image. The Dockerfile uses `golang:1.27.4` for the builder and `gcr.io/distroless/static:nonroot` for runtime. |
 
 Workload-side: every etcd Pod runs as UID 65532 with `runAsNonRoot=true`, `allowPrivilegeEscalation=false`, all capabilities dropped, and `seccompProfile=RuntimeDefault`. The Pods comply with the `restricted` PodSecurity profile. If your cluster enforces a stricter policy, see `controllers/etcdmember_controller.go`'s `buildPod` for the exact security context the operator emits and adjust accordingly.
 
@@ -267,7 +267,7 @@ Operator's own toolchain (relevant when building from source):
 
 | Component | Version |
 |---|---|
-| Go | 1.25.10 |
+| Go | 1.27.4 |
 | controller-runtime | v0.21 |
 | k8s.io/api, k8s.io/client-go | v0.33 |
 | controller-gen | v0.18.0 |
