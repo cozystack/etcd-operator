@@ -111,7 +111,7 @@ docker build -t "$IMG" .
 kind load docker-image "$IMG" --name "$KIND_CLUSTER_NAME"
 
 # Air-gap image-repository coverage (TestEtcdImageOverride). The mirror
-# registry below never resolves over the network, so re-tag the upstream etcd
+# registry below never resolves over the network, so repackage the upstream etcd
 # image under that name and side-load it into the node. With the kubelet's
 # default IfNotPresent policy for a fixed tag it uses the locally-present image
 # and never dials registry.internal — exactly how a private air-gapped mirror
@@ -122,8 +122,12 @@ kind load docker-image "$IMG" --name "$KIND_CLUSTER_NAME"
 ETCD_UPSTREAM=quay.io/coreos/etcd:v3.6.11
 OPERATOR_DEFAULT_MIRROR=registry.internal/mirror/etcd
 echo "--- side-loading the mirrored etcd image for the air-gap repository test"
-docker pull "$ETCD_UPSTREAM"
-docker tag "$ETCD_UPSTREAM" "$OPERATOR_DEFAULT_MIRROR:v3.6.11"
+# A FROM-only build repackages the upstream layers as a host-platform image.
+# Don't simplify to `docker tag`: with Docker's containerd image store the tag
+# keeps the multi-arch index, whose other-platform blobs were never pulled, and
+# `kind load` fails on the node's `ctr import --all-platforms` with
+# "content digest ... not found".
+echo "FROM $ETCD_UPSTREAM" | docker build -t "$OPERATOR_DEFAULT_MIRROR:v3.6.11" -
 kind load docker-image "$OPERATOR_DEFAULT_MIRROR:v3.6.11" --name "$KIND_CLUSTER_NAME"
 
 # Helm install: CRDs are templated into the release and image == OPERATOR_IMAGE
