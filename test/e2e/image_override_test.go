@@ -27,7 +27,7 @@ const (
 	// image under operatorDefaultMirror and deploys the operator with
 	// etcdImage.repository=operatorDefaultMirror. The version tracks
 	// test/e2e/testdata/02-etcdcluster.yaml.
-	imageOverrideVersion  = "3.6.11"
+	imageOverrideVersion  = "3.6.17"
 	operatorDefaultMirror = "registry.internal/mirror/etcd"
 )
 

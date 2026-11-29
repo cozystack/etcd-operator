@@ -168,7 +168,7 @@ metadata:
   namespace: default
 spec:
   replicas: 3
-  version: 3.6.11
+  version: 3.6.17
   storage:
     size: 1Gi
 EOF
@@ -205,7 +205,7 @@ metadata:
   namespace: default
 spec:
   replicas: 3
-  version: 3.6.11
+  version: 3.6.17
   storage:
     size: 256Mi          # tmpfs SizeLimit per member
     medium: Memory
@@ -252,7 +252,7 @@ By default `spec.version` in an `EtcdCluster` becomes `quay.io/coreos/etcd:v<ver
 
   ```yaml
   spec:
-    version: "3.6.11"
+    version: "3.6.17"
     imagePullSecrets:
       - name: regcreds   # Secret in the cluster's namespace
   ```
@@ -272,7 +272,7 @@ Operator's own toolchain (relevant when building from source):
 | k8s.io/api, k8s.io/client-go | v0.33 |
 | controller-gen | v0.18.0 |
 | Helm (install/render the chart) | v3.16+ |
-| etcd client (`go.etcd.io/etcd/client/v3`) | v3.6.11 |
+| etcd client (`go.etcd.io/etcd/client/v3`) | v3.6.17 |
 | Kubebuilder layout | v4 |
 
 All pinned in `go.mod`, `Dockerfile`, and `Makefile`.

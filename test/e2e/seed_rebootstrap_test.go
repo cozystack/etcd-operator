@@ -64,7 +64,7 @@ func TestSeedDataDirLossDoesNotRebootstrap(t *testing.T) {
 		ObjectMeta: metav1.ObjectMeta{Name: rebootstrapCluster, Namespace: rebootstrapNamespace},
 		Spec: etcdv1alpha2.EtcdClusterSpec{
 			Replicas: &three,
-			Version:  "3.6.11",
+			Version:  "3.6.17",
 			Storage:  etcdv1alpha2.StorageSpec{Size: resource.MustParse("1Gi")},
 		},
 	}

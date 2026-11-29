@@ -4,7 +4,7 @@ metadata:
   name: etcdcluster-sample
 spec:
   replicas: 3
-  version: "3.6.11"
+  version: "3.6.17"
   storage:
     size: 1Gi
   # Extra labels/annotations merged onto every object the operator creates
