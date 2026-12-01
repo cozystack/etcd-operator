@@ -119,7 +119,7 @@ kind load docker-image "$IMG" --name "$KIND_CLUSTER_NAME"
 #
 # The tag must track test/e2e/testdata/02-etcdcluster.yaml's spec.version
 # (operator pulls "v<version>"); the override test pins the same.
-ETCD_UPSTREAM=quay.io/coreos/etcd:v3.6.11
+ETCD_UPSTREAM=quay.io/coreos/etcd:v3.6.17
 OPERATOR_DEFAULT_MIRROR=registry.internal/mirror/etcd
 echo "--- side-loading the mirrored etcd image for the air-gap repository test"
 # A FROM-only build repackages the upstream layers as a host-platform image.
@@ -127,8 +127,8 @@ echo "--- side-loading the mirrored etcd image for the air-gap repository test"
 # keeps the multi-arch index, whose other-platform blobs were never pulled, and
 # `kind load` fails on the node's `ctr import --all-platforms` with
 # "content digest ... not found".
-echo "FROM $ETCD_UPSTREAM" | docker build -t "$OPERATOR_DEFAULT_MIRROR:v3.6.11" -
-kind load docker-image "$OPERATOR_DEFAULT_MIRROR:v3.6.11" --name "$KIND_CLUSTER_NAME"
+echo "FROM $ETCD_UPSTREAM" | docker build -t "$OPERATOR_DEFAULT_MIRROR:v3.6.17" -
+kind load docker-image "$OPERATOR_DEFAULT_MIRROR:v3.6.17" --name "$KIND_CLUSTER_NAME"
 
 # Helm install: CRDs are templated into the release and image == OPERATOR_IMAGE
 # is wired by the chart, so this one command lands CRDs + RBAC + manager.

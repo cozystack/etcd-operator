@@ -90,7 +90,7 @@ func defragClusterObject(ns string) *etcdv1alpha2.EtcdCluster {
 		ObjectMeta: metav1.ObjectMeta{Name: defragCluster, Namespace: ns},
 		Spec: etcdv1alpha2.EtcdClusterSpec{
 			Replicas: &three,
-			Version:  "3.6.11",
+			Version:  "3.6.17",
 			Storage:  etcdv1alpha2.StorageSpec{Size: resource.MustParse("1Gi")},
 		},
 	}
