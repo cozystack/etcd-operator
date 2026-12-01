@@ -8,7 +8,7 @@ metadata:
   namespace: kamaji-e2e
 spec:
   replicas: 3
-  version: "3.6.11"
+  version: "3.6.17"
   storage:
     size: 1Gi
   tls:

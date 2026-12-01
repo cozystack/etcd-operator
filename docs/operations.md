@@ -306,7 +306,7 @@ metadata:
   namespace: <ns>
 spec:
   replicas: 3
-  version: 3.6.11          # restore rebuilds with this version's etcdutl
+  version: 3.6.17          # restore rebuilds with this version's etcdutl
   storage:
     size: 1Gi
   bootstrap:
@@ -402,7 +402,7 @@ metadata:
   namespace: default
 spec:
   replicas: 3
-  version: 3.6.11
+  version: 3.6.17
   storage:
     size: 256Mi
     medium: Memory
@@ -648,7 +648,7 @@ metadata:
   name: my-cluster
 spec:
   replicas: 3
-  version: 3.6.11
+  version: 3.6.17
   storage:
     size: 1Gi
   tls:
