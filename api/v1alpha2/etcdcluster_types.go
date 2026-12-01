@@ -452,7 +452,7 @@ type EtcdClusterSpec struct {
 	// +optional
 	Replicas *int32 `json:"replicas,omitempty"`
 
-	// Version is the desired etcd version (e.g. "3.6.11").
+	// Version is the desired etcd version (e.g. "3.6.17").
 	// +kubebuilder:validation:Pattern=`^\d+\.\d+\.\d+$`
 	Version string `json:"version"`
 

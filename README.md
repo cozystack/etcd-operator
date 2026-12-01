@@ -55,7 +55,7 @@ metadata:
   namespace: default
 spec:
   replicas: 3
-  version: 3.6.11
+  version: 3.6.17
   storage:
     size: 1Gi
 EOF

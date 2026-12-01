@@ -67,7 +67,7 @@ etcdImage:
   # The chart always wires this into the operator's ETCD_IMAGE_REPOSITORY.
   #
   # Only the repository is configurable; the tag is always derived from each
-  # cluster's spec.version as "v<version>" (e.g. v3.6.11). There is no
+  # cluster's spec.version as "v<version>" (e.g. v3.6.17). There is no
   # per-cluster repository/tag override — the operator keys all
   # version-dependent behaviour off spec.version, so a separate tag could
   # silently disagree with it.
