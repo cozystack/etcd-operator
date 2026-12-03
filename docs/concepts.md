@@ -286,6 +286,8 @@ spec:
 
 As with the other scheduling fields, a change applies to newly-created members (scale-up, replacement); existing Pods are not rolled.
 
+Scope each toleration to the taint you mean. A toleration with an empty `key` and `operator: Exists` matches every taint, including the `NoExecute` taints `node.kubernetes.io/unreachable` and `node.kubernetes.io/not-ready` that Kubernetes puts on a failed node; so does a toleration for either of those keys without `tolerationSeconds`. A member Pod on a failed node is then never evicted: the member stays down until the node recovers or its Node object is deleted, and [Pod-loss auto-replacement](operations.md#pod-loss-and-auto-replacement) of memory-backed members never starts.
+
 ### `spec.additionalMetadata`
 
 Extra labels and annotations the operator merges onto **every object it creates** for the cluster: member Pods, the per-member data PVCs (`data-<member>`), the client and headless Services, the PodDisruptionBudget, and the `EtcdMember` CRs. Typical uses are backup-tool selectors on the PVCs and cost-allocation/tenancy labels across the board.
