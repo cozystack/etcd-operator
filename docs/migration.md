@@ -146,8 +146,11 @@ What gets migrated:
 
 Every legacy knob with no v1alpha2 equivalent (`spec.options` keys beyond the
 [four typed ones](#specoptions-free-form-map--typed-fields), service/PDB
-templates, podTemplate overrides beyond affinity/topology-spread/resources/
-metadata) is reported as a warning — review them before `--apply`.
+templates, podTemplate overrides beyond affinity/topology-spread/tolerations/
+resources/metadata) is reported as a warning — review them before `--apply`.
+`podTemplate.spec.nodeSelector` is among the dropped fields: a cluster pinned to
+a dedicated node pool keeps its tolerations but loses the pin, so express it as
+`spec.affinity.nodeAffinity` on the migrated cluster.
 `podTemplate.spec.imagePullSecrets` is **carried** into `spec.imagePullSecrets`
 (it used to be dropped) — so an air-gapped cluster keeps its credentials to pull
 from its mirror after the operator rolls a replacement Pod. (The etcd image's

@@ -32,3 +32,10 @@ spec:
   #     labelSelector:
   #       matchLabels:
   #         app.kubernetes.io/instance: etcdcluster-sample
+  # Tolerate a dedicated node pool's taint. Tolerations only permit those
+  # nodes; pair them with node affinity to steer members there.
+  # tolerations:
+  #   - key: dedicated
+  #     operator: Equal
+  #     value: etcd
+  #     effect: NoSchedule

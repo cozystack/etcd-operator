@@ -3173,6 +3173,37 @@ func TestSpecEqualsObserved_OptionsMatter(t *testing.T) {
 	}
 }
 
+// TestSpecEqualsObserved_TolerationsMatter guards the latching of
+// spec.tolerations: without it a tolerations-only edit is never snapshotted
+// and never reaches newly-created members.
+func TestSpecEqualsObserved_TolerationsMatter(t *testing.T) {
+	cluster := &lll.EtcdCluster{
+		Spec: lll.EtcdClusterSpec{
+			Replicas: ptrInt32(3),
+			Version:  "3.5.17",
+			Storage:  lll.StorageSpec{Size: quickQty(t, "1Gi")},
+			Tolerations: []corev1.Toleration{
+				{Key: "dedicated", Operator: corev1.TolerationOpEqual, Value: "etcd", Effect: corev1.TaintEffectNoSchedule},
+			},
+		},
+		Status: lll.EtcdClusterStatus{
+			Observed: &lll.ObservedClusterSpec{
+				Replicas: 3,
+				Version:  "3.5.17",
+				Storage:  lll.StorageSpec{Size: quickQty(t, "1Gi")},
+			},
+		},
+	}
+	if specEqualsObserved(cluster) {
+		t.Fatalf("specEqualsObserved must return false when tolerations differ")
+	}
+
+	cluster.Status.Observed.Tolerations = append([]corev1.Toleration(nil), cluster.Spec.Tolerations...)
+	if !specEqualsObserved(cluster) {
+		t.Fatalf("specEqualsObserved must return true when tolerations match")
+	}
+}
+
 // TestBootstrap_PropagatesOptionsToSeed verifies the wiring of
 // spec.options onto the seed EtcdMember at cluster creation. The member
 // controller reads its own Spec.Options at buildPod time, so any
@@ -3340,6 +3371,12 @@ func TestBootstrap_PropagatesSchedulingAndMetadataToSeed(t *testing.T) {
 		TopologyKey:       "topology.kubernetes.io/zone",
 		WhenUnsatisfiable: corev1.DoNotSchedule,
 	}}
+	tols := []corev1.Toleration{{
+		Key:      "feature.node.kubernetes.io/dedicated-node",
+		Operator: corev1.TolerationOpEqual,
+		Value:    "platform",
+		Effect:   corev1.TaintEffectNoSchedule,
+	}}
 	cluster := &lll.EtcdCluster{
 		ObjectMeta: metav1.ObjectMeta{Name: "test", Namespace: "ns"},
 		Spec: lll.EtcdClusterSpec{
@@ -3348,6 +3385,7 @@ func TestBootstrap_PropagatesSchedulingAndMetadataToSeed(t *testing.T) {
 			Storage:                   lll.StorageSpec{Size: quickQty(t, "1Gi")},
 			Affinity:                  aff,
 			TopologySpreadConstraints: tsc,
+			Tolerations:               tols,
 			AdditionalMetadata: &lll.AdditionalMetadata{
 				Labels:      map[string]string{"cozystack.io/tenant": "foo"},
 				Annotations: map[string]string{"example.com/note": "bar"},
@@ -3369,6 +3407,9 @@ func TestBootstrap_PropagatesSchedulingAndMetadataToSeed(t *testing.T) {
 	if !equality.Semantic.DeepEqual(got.Status.Observed.TopologySpreadConstraints, tsc) {
 		t.Errorf("Observed.TopologySpreadConstraints = %+v; want %+v", got.Status.Observed.TopologySpreadConstraints, tsc)
 	}
+	if !equality.Semantic.DeepEqual(got.Status.Observed.Tolerations, tols) {
+		t.Errorf("Observed.Tolerations = %+v; want %+v", got.Status.Observed.Tolerations, tols)
+	}
 	if got.Status.Observed.AdditionalMetadata == nil ||
 		got.Status.Observed.AdditionalMetadata.Labels["cozystack.io/tenant"] != "foo" {
 		t.Errorf("Observed.AdditionalMetadata not latched: %+v", got.Status.Observed.AdditionalMetadata)
@@ -3387,6 +3428,9 @@ func TestBootstrap_PropagatesSchedulingAndMetadataToSeed(t *testing.T) {
 	}
 	if !equality.Semantic.DeepEqual(seed.Spec.TopologySpreadConstraints, tsc) {
 		t.Errorf("seed Spec.TopologySpreadConstraints = %+v; want %+v", seed.Spec.TopologySpreadConstraints, tsc)
+	}
+	if !equality.Semantic.DeepEqual(seed.Spec.Tolerations, tols) {
+		t.Errorf("seed Spec.Tolerations = %+v; want %+v", seed.Spec.Tolerations, tols)
 	}
 	if seed.Spec.AdditionalMetadata == nil || seed.Spec.AdditionalMetadata.Labels["cozystack.io/tenant"] != "foo" {
 		t.Errorf("seed Spec.AdditionalMetadata not propagated: %+v", seed.Spec.AdditionalMetadata)
@@ -3483,6 +3527,7 @@ func TestScaleUp_PropagatesOptionsToNewMember(t *testing.T) {
 		AutoCompactionMode:      lll.AutoCompactionModePeriodic,
 		AutoCompactionRetention: "5m",
 	}
+	tols := []corev1.Toleration{{Key: "dedicated", Operator: corev1.TolerationOpEqual, Value: "etcd", Effect: corev1.TaintEffectNoSchedule}}
 
 	// Cluster targets 2 replicas; 1 ready voter already exists. scaleUp
 	// must create a fresh second member carrying Observed.Options.
@@ -3498,10 +3543,11 @@ func TestScaleUp_PropagatesOptionsToNewMember(t *testing.T) {
 			ClusterToken: "ns-test-x",
 			ClusterID:    "deadbeef",
 			Observed: &lll.ObservedClusterSpec{
-				Replicas: 2,
-				Version:  "3.5.17",
-				Storage:  lll.StorageSpec{Size: quickQty(t, "1Gi")},
-				Options:  opts,
+				Replicas:    2,
+				Version:     "3.5.17",
+				Storage:     lll.StorageSpec{Size: quickQty(t, "1Gi")},
+				Options:     opts,
+				Tolerations: tols,
 			},
 			ProgressDeadline: &metav1.Time{Time: metav1.Now().Add(time.Hour)},
 		},
@@ -3538,6 +3584,9 @@ func TestScaleUp_PropagatesOptionsToNewMember(t *testing.T) {
 	}
 	if !equality.Semantic.DeepEqual(fresh.Spec.Options, opts) {
 		t.Fatalf("scaled-up member Spec.Options = %+v; want %+v", fresh.Spec.Options, opts)
+	}
+	if !equality.Semantic.DeepEqual(fresh.Spec.Tolerations, tols) {
+		t.Fatalf("scaled-up member Spec.Tolerations = %+v; want %+v", fresh.Spec.Tolerations, tols)
 	}
 }
 
