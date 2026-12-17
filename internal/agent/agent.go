@@ -20,11 +20,13 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"fmt"
+	"net/http"
 	"os"
 	"strings"
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
+	awshttp "github.com/aws/aws-sdk-go-v2/aws/transport/http"
 	awsconfig "github.com/aws/aws-sdk-go-v2/config"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	clientv3 "go.etcd.io/etcd/client/v3"
@@ -68,7 +70,9 @@ const (
 	envS3Key        = "S3_KEY"
 	envS3Region     = "S3_REGION"
 	envS3PathStyle  = "S3_FORCE_PATH_STYLE"
-	envPVCMountPath = "PVC_MOUNT_PATH" // where the destination/source PVC is mounted
+	envS3CAFile     = "S3_CA_FILE"                  // PEM bundle trusted on top of the system roots
+	envS3Insecure   = "S3_INSECURE_SKIP_TLS_VERIFY" // "true" turns off endpoint certificate checks
+	envPVCMountPath = "PVC_MOUNT_PATH"              // where the destination/source PVC is mounted
 	envPVCSubPath   = "PVC_SUBPATH"
 
 	// restore-only.
@@ -92,6 +96,8 @@ type destination struct {
 	s3Key       string // object-key prefix
 	s3Region    string
 	s3PathStyle bool
+	s3CAFile    string
+	s3Insecure  bool
 	pvcMount    string
 	pvcSubPath  string
 }
@@ -104,6 +110,8 @@ func loadDestination() (destination, error) {
 		s3Key:       os.Getenv(envS3Key),
 		s3Region:    os.Getenv(envS3Region),
 		s3PathStyle: os.Getenv(envS3PathStyle) == "true",
+		s3CAFile:    os.Getenv(envS3CAFile),
+		s3Insecure:  os.Getenv(envS3Insecure) == "true",
 		pvcMount:    os.Getenv(envPVCMountPath),
 		pvcSubPath:  os.Getenv(envPVCSubPath),
 	}
@@ -189,7 +197,15 @@ func (d destination) s3Client(ctx context.Context) (*s3.Client, error) {
 	if region == "" {
 		region = "us-east-1" // many S3-compatible endpoints ignore it but the SDK needs one
 	}
-	cfg, err := awsconfig.LoadDefaultConfig(ctx, awsconfig.WithRegion(region))
+	opts := []func(*awsconfig.LoadOptions) error{awsconfig.WithRegion(region)}
+	httpClient, err := d.s3HTTPClient()
+	if err != nil {
+		return nil, err
+	}
+	if httpClient != nil {
+		opts = append(opts, awsconfig.WithHTTPClient(httpClient))
+	}
+	cfg, err := awsconfig.LoadDefaultConfig(ctx, opts...)
 	if err != nil {
 		return nil, fmt.Errorf("load aws config: %w", err)
 	}
@@ -213,6 +229,37 @@ func (d destination) s3Client(ctx context.Context) (*s3.Client, error) {
 		// objects it wrote there is nothing to validate and the setting is inert.
 		// Left alone because there is no reason to change it, not because it
 		// protects anything.
+	}), nil
+}
+
+// s3HTTPClient returns the HTTP client for an endpoint that needs its own TLS
+// trust, or nil to keep the SDK default. The private CA is added to the system
+// roots rather than replacing them, so a bundle holding only the private CA
+// still lets the same agent reach a public endpoint.
+func (d destination) s3HTTPClient() (*awshttp.BuildableClient, error) {
+	if d.s3CAFile == "" && !d.s3Insecure {
+		return nil, nil
+	}
+	tlsCfg := &tls.Config{MinVersion: tls.VersionTLS12}
+	if d.s3Insecure {
+		tlsCfg.InsecureSkipVerify = true //nolint:gosec // explicit opt-in on the S3 location
+	}
+	if d.s3CAFile != "" {
+		pem, err := os.ReadFile(d.s3CAFile)
+		if err != nil {
+			return nil, fmt.Errorf("read S3 CA bundle: %w", err)
+		}
+		pool, err := x509.SystemCertPool()
+		if err != nil || pool == nil {
+			pool = x509.NewCertPool()
+		}
+		if !pool.AppendCertsFromPEM(pem) {
+			return nil, fmt.Errorf("S3 CA bundle %s holds no PEM certificate", d.s3CAFile)
+		}
+		tlsCfg.RootCAs = pool
+	}
+	return awshttp.NewBuildableClient().WithTransportOptions(func(tr *http.Transport) {
+		tr.TLSClientConfig = tlsCfg
 	}), nil
 }
 

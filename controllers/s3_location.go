@@ -38,5 +38,28 @@ func S3LocationPodConfig(s3 *lll.S3SnapshotLocation) ([]corev1.EnvVar, []corev1.
 			LocalObjectReference: s3.CredentialsSecretRef, Key: "AWS_SECRET_ACCESS_KEY",
 		}}},
 	}
-	return env, nil, nil
+	if s3.InsecureSkipTLSVerify {
+		env = append(env, corev1.EnvVar{Name: "S3_INSECURE_SKIP_TLS_VERIFY", Value: "true"})
+	}
+	ref := s3.CASecretRef
+	if ref == nil {
+		return env, nil, nil
+	}
+	env = append(env, corev1.EnvVar{Name: "S3_CA_FILE", Value: s3CAMountPath + "/" + s3CAFileName})
+	vols := []corev1.Volume{{
+		Name: s3CAVolumeName,
+		VolumeSource: corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{
+			SecretName: ref.Name,
+			Items:      []corev1.KeyToPath{{Key: ref.Key, Path: s3CAFileName}},
+			Optional:   ref.Optional,
+		}},
+	}}
+	mounts := []corev1.VolumeMount{{Name: s3CAVolumeName, MountPath: s3CAMountPath, ReadOnly: true}}
+	return env, vols, mounts
 }
+
+const (
+	s3CAVolumeName = "s3-ca"
+	s3CAMountPath  = "/etc/etcd-operator/s3-ca"
+	s3CAFileName   = "ca.crt"
+)

@@ -37,6 +37,8 @@ type SnapshotLocation struct {
 }
 
 // S3SnapshotLocation describes an S3-compatible object-store location.
+//
+// +kubebuilder:validation:XValidation:rule="!(has(self.caSecretRef) && has(self.insecureSkipTLSVerify) && self.insecureSkipTLSVerify)",message="s3.caSecretRef and s3.insecureSkipTLSVerify are mutually exclusive"
 type S3SnapshotLocation struct {
 	// Endpoint is the S3 endpoint URL (e.g. "https://s3.amazonaws.com" or a
 	// MinIO/Ceph endpoint).
@@ -64,6 +66,17 @@ type S3SnapshotLocation struct {
 	// rather than the host). MinIO/Ceph typically require true.
 	// +optional
 	ForcePathStyle bool `json:"forcePathStyle,omitempty"`
+
+	// CASecretRef selects a PEM CA bundle, in a Secret in the cluster's
+	// namespace, that is trusted in addition to the system roots when verifying
+	// the endpoint's certificate. Use it for an endpoint behind a private CA.
+	// +optional
+	CASecretRef *corev1.SecretKeySelector `json:"caSecretRef,omitempty"`
+
+	// InsecureSkipTLSVerify turns off verification of the endpoint's
+	// certificate. Prefer CASecretRef; the two cannot be combined.
+	// +optional
+	InsecureSkipTLSVerify bool `json:"insecureSkipTLSVerify,omitempty"`
 }
 
 // PVCSnapshotLocation describes a PersistentVolumeClaim location.

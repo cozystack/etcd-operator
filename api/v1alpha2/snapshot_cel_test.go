@@ -324,3 +324,43 @@ func TestCEL_BootstrapImmutable(t *testing.T) {
 		t.Cleanup(func() { _ = k8s.Delete(ctx, c) })
 	})
 }
+
+func TestCEL_S3CAExcludesInsecure(t *testing.T) {
+	skipIfNoEnvtest(t)
+	ctx := context.Background()
+	snapshotWith := func(name string, insecure bool) *lll.EtcdSnapshot {
+		s3 := s3Source().S3
+		s3.CASecretRef = &corev1.SecretKeySelector{
+			LocalObjectReference: corev1.LocalObjectReference{Name: "s3-ca"},
+			Key:                  "ca.crt",
+		}
+		s3.InsecureSkipTLSVerify = insecure
+		return &lll.EtcdSnapshot{
+			ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "default"},
+			Spec: lll.EtcdSnapshotSpec{
+				ClusterRef:  corev1.LocalObjectReference{Name: "c1"},
+				Destination: lll.SnapshotLocation{S3: s3},
+			},
+		}
+	}
+
+	t.Run("caSecretRef with insecureSkipTLSVerify rejected", func(t *testing.T) {
+		b := snapshotWith("ca-and-insecure", true)
+		err := k8s.Create(ctx, b)
+		if err == nil {
+			_ = k8s.Delete(ctx, b)
+			t.Fatal("apiserver accepted caSecretRef together with insecureSkipTLSVerify")
+		}
+		if !strings.Contains(err.Error(), "mutually exclusive") {
+			t.Fatalf("error did not mention the exclusivity rule: %v", err)
+		}
+	})
+
+	t.Run("caSecretRef alone accepted", func(t *testing.T) {
+		b := snapshotWith("ca-only", false)
+		if err := k8s.Create(ctx, b); err != nil {
+			t.Fatalf("apiserver rejected caSecretRef alone: %v", err)
+		}
+		_ = k8s.Delete(ctx, b)
+	})
+}

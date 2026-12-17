@@ -241,3 +241,35 @@ func TestBuildPod_RestoreInitContainerPVC(t *testing.T) {
 		t.Errorf("restore-src mount = %+v, want read-only", m)
 	}
 }
+
+func TestBuildPod_RestoreInitContainerS3PrivateCA(t *testing.T) {
+	restore := &lll.RestoreSpec{Source: lll.SnapshotLocation{
+		S3: &lll.S3SnapshotLocation{
+			Endpoint:             "https://minio.svc:9000",
+			Bucket:               "etcd",
+			Key:                  "snapshots/b1.db",
+			CredentialsSecretRef: corev1.LocalObjectReference{Name: "s3-creds"},
+			CASecretRef: &corev1.SecretKeySelector{
+				LocalObjectReference: corev1.LocalObjectReference{Name: "s3-ca"},
+				Key:                  "ca.crt",
+			},
+		},
+	}}
+	r := &EtcdMemberReconciler{Scheme: testScheme(t), OperatorImage: "operator:latest"}
+	pod := r.buildPod(seedMember(restore), false)
+
+	if _, ok := volumeByName(pod.Spec.Volumes, "s3-ca"); !ok {
+		t.Fatal("s3-ca volume missing from the restore Pod")
+	}
+	ic, ok := findInitContainer(pod, "restore")
+	if !ok {
+		t.Fatal("restore initContainer missing")
+	}
+	if _, ok := mountByName(ic.VolumeMounts, "s3-ca"); !ok {
+		t.Error("restore container does not mount s3-ca")
+	}
+	vals, _ := envMap(ic.Env)
+	if vals["S3_CA_FILE"] != "/etc/etcd-operator/s3-ca/ca.crt" {
+		t.Errorf("S3_CA_FILE = %q, want the mounted ca.crt", vals["S3_CA_FILE"])
+	}
+}

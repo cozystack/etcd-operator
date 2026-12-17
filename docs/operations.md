@@ -276,6 +276,8 @@ For a PVC destination use `destination.pvc.{claimName,subPath}` instead of `s3`.
 >
 > **`InvalidArgument: x-amz-content-sha256 must be UNSIGNED-PAYLOAD, STREAMING-AWS4-HMAC-SHA256-PAYLOAD or a valid sha256 value`.** Some non-AWS, S3-compatible backends (Ceph RGW confirmed; some MinIO / Cloudflare R2 versions) reject the flexible-checksum trailer that recent `aws-sdk-go-v2` attaches to uploads by default. The agent pins its S3 request-checksum policy to *when-required* on both the client and the multipart transfer manager, so it does not send that trailer and uploads succeed on those backends. If you still hit this error, your agent image predates that fix — upgrade the operator image.
 
+> **Endpoint behind a private CA.** Put the CA bundle (PEM) in a Secret in the cluster's namespace and point `s3.caSecretRef` at it (`name` and `key`, e.g. `ca.crt`). The agent trusts that bundle in addition to the system roots, on the snapshot Job and on the restore init container alike, so the same field works in `EtcdSnapshot.spec.destination.s3` and in `EtcdCluster.spec.bootstrap.restore.source.s3`. `s3.insecureSkipTLSVerify: true` turns verification off instead; it cannot be combined with `caSecretRef` (CEL-enforced). Without either, the endpoint is verified against the system roots and a private-CA certificate fails with `x509: certificate signed by unknown authority`.
+
 If a snapshot ends up `Failed`, inspect the agent Job's Pod logs (the Job is `<snapshot-name>-snapshot` and is GC'd a few minutes after finishing via `ttlSecondsAfterFinished`):
 
 ```sh

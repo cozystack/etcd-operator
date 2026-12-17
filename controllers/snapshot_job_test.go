@@ -258,3 +258,45 @@ func TestBuildSnapshotJob_AuthNotYetEnabled(t *testing.T) {
 		t.Error("credentials passed before status.authEnabled latched")
 	}
 }
+
+func TestBuildSnapshotJob_S3PrivateCA(t *testing.T) {
+	cluster := &lll.EtcdCluster{ObjectMeta: metav1.ObjectMeta{Name: "c1", Namespace: "ns"}}
+	snap := s3Snapshot("b1", "c1")
+	snap.Spec.Destination.S3.CASecretRef = &corev1.SecretKeySelector{
+		LocalObjectReference: corev1.LocalObjectReference{Name: "s3-ca"},
+		Key:                  "bundle.pem",
+	}
+	pod := buildSnapshotJob(snap, cluster, "operator:latest").Spec.Template.Spec
+
+	v, ok := volumeByName(pod.Volumes, "s3-ca")
+	if !ok || v.Secret == nil || v.Secret.SecretName != "s3-ca" ||
+		len(v.Secret.Items) != 1 || v.Secret.Items[0].Key != "bundle.pem" || v.Secret.Items[0].Path != "ca.crt" {
+		t.Fatalf("s3-ca volume = %+v, want Secret s3-ca with bundle.pem projected as ca.crt", v)
+	}
+	ctr := pod.Containers[0]
+	if m, ok := mountByName(ctr.VolumeMounts, "s3-ca"); !ok || !m.ReadOnly {
+		t.Errorf("s3-ca mount = %+v, want read-only", m)
+	}
+	vals, _ := envMap(ctr.Env)
+	if vals["S3_CA_FILE"] != "/etc/etcd-operator/s3-ca/ca.crt" {
+		t.Errorf("S3_CA_FILE = %q, want the mounted ca.crt", vals["S3_CA_FILE"])
+	}
+	if _, set := vals["S3_INSECURE_SKIP_TLS_VERIFY"]; set {
+		t.Error("S3_INSECURE_SKIP_TLS_VERIFY set without insecureSkipTLSVerify")
+	}
+}
+
+func TestBuildSnapshotJob_S3Insecure(t *testing.T) {
+	cluster := &lll.EtcdCluster{ObjectMeta: metav1.ObjectMeta{Name: "c1", Namespace: "ns"}}
+	snap := s3Snapshot("b1", "c1")
+	snap.Spec.Destination.S3.InsecureSkipTLSVerify = true
+	pod := buildSnapshotJob(snap, cluster, "operator:latest").Spec.Template.Spec
+
+	vals, _ := envMap(pod.Containers[0].Env)
+	if vals["S3_INSECURE_SKIP_TLS_VERIFY"] != "true" {
+		t.Errorf("S3_INSECURE_SKIP_TLS_VERIFY = %q, want true", vals["S3_INSECURE_SKIP_TLS_VERIFY"])
+	}
+	if _, ok := volumeByName(pod.Volumes, "s3-ca"); ok {
+		t.Error("s3-ca volume rendered without caSecretRef")
+	}
+}
