@@ -19,6 +19,7 @@ import (
 	"context"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/pem"
 	"fmt"
 	"net/http"
 	"os"
@@ -232,6 +233,25 @@ func (d destination) s3Client(ctx context.Context) (*s3.Client, error) {
 	}), nil
 }
 
+// caBundleError explains a bundle AppendCertsFromPEM added nothing from: it
+// skips a CERTIFICATE block it cannot parse without saying so, and that parse
+// error (an EC key with explicit curve parameters, say) is the one to report.
+func caBundleError(path string, bundle []byte) error {
+	for rest := bundle; ; {
+		var blk *pem.Block
+		blk, rest = pem.Decode(rest)
+		if blk == nil {
+			return fmt.Errorf("S3 CA bundle %s holds no PEM certificate", path)
+		}
+		if blk.Type != "CERTIFICATE" {
+			continue
+		}
+		if _, err := x509.ParseCertificate(blk.Bytes); err != nil {
+			return fmt.Errorf("S3 CA bundle %s: parse certificate: %w", path, err)
+		}
+	}
+}
+
 // systemCertPool is the base the S3 CA bundle is added to; a variable so a
 // test can stand in for the platform roots.
 var systemCertPool = x509.SystemCertPool
@@ -249,7 +269,7 @@ func (d destination) s3HTTPClient() (*awshttp.BuildableClient, error) {
 		tlsCfg.InsecureSkipVerify = true //nolint:gosec // explicit opt-in on the S3 location
 	}
 	if d.s3CAFile != "" {
-		pem, err := os.ReadFile(d.s3CAFile)
+		bundle, err := os.ReadFile(d.s3CAFile)
 		if err != nil {
 			return nil, fmt.Errorf("read S3 CA bundle: %w", err)
 		}
@@ -257,8 +277,8 @@ func (d destination) s3HTTPClient() (*awshttp.BuildableClient, error) {
 		if err != nil || pool == nil {
 			pool = x509.NewCertPool()
 		}
-		if !pool.AppendCertsFromPEM(pem) {
-			return nil, fmt.Errorf("S3 CA bundle %s holds no PEM certificate", d.s3CAFile)
+		if !pool.AppendCertsFromPEM(bundle) {
+			return nil, caBundleError(d.s3CAFile, bundle)
 		}
 		tlsCfg.RootCAs = pool
 	}

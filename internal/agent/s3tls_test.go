@@ -157,6 +157,20 @@ func TestS3ClientRejectsCAFileWithoutPEM(t *testing.T) {
 	}
 }
 
+func TestS3ClientReportsUnparsableCACertificate(t *testing.T) {
+	hermeticAWSEnv(t)
+	caFile := filepath.Join(t.TempDir(), "ca.crt")
+	bad := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: []byte("not DER")})
+	if err := os.WriteFile(caFile, bad, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	d := destination{kind: "s3", s3Endpoint: "https://s3.example.internal", s3CAFile: caFile}
+	_, err := d.s3Client(context.Background())
+	if err == nil || !strings.Contains(err.Error(), "parse certificate") {
+		t.Fatalf("s3Client error = %v, want the certificate parse error", err)
+	}
+}
+
 func TestLoadDestinationS3TLS(t *testing.T) {
 	t.Setenv(envDestKind, "s3")
 	t.Setenv(envS3Endpoint, "https://s3.example.internal")
