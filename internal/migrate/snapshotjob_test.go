@@ -89,6 +89,38 @@ func TestBuildSnapshotJob(t *testing.T) {
 	}
 }
 
+// TestBuildSnapshotJob_S3PrivateCA pins that the migration snapshot reaches a
+// private-CA endpoint the way the operator's own snapshot Job does.
+func TestBuildSnapshotJob_S3PrivateCA(t *testing.T) {
+	dest := lll.SnapshotLocation{S3: &lll.S3SnapshotLocation{
+		Endpoint: "https://minio", Bucket: "b",
+		CredentialsSecretRef: corev1.LocalObjectReference{Name: "s3-creds"},
+		CASecretRef: &corev1.SecretKeySelector{
+			LocalObjectReference: corev1.LocalObjectReference{Name: "s3-ca"}, Key: "ca.crt",
+		},
+	}}
+	pod := BuildSnapshotJob("c", "ns", "u", legacy.EtcdClusterSpec{}, dest, "img").Spec.Template.Spec
+	var vol *corev1.Volume
+	for i := range pod.Volumes {
+		if pod.Volumes[i].Name == "s3-ca" {
+			vol = &pod.Volumes[i]
+		}
+	}
+	if vol == nil || vol.Secret == nil || vol.Secret.SecretName != "s3-ca" {
+		t.Fatalf("s3-ca volume = %+v, want Secret s3-ca", vol)
+	}
+	var mounted, caEnv bool
+	for _, m := range pod.Containers[0].VolumeMounts {
+		mounted = mounted || m.Name == "s3-ca"
+	}
+	for _, e := range pod.Containers[0].Env {
+		caEnv = caEnv || (e.Name == "S3_CA_FILE" && e.Value != "")
+	}
+	if !mounted || !caEnv {
+		t.Errorf("agent container: s3-ca mounted=%t, S3_CA_FILE set=%t; want both", mounted, caEnv)
+	}
+}
+
 // TestBuildSnapshotJob_PlaintextAndCAFallback covers the plaintext endpoint
 // scheme and the post-merge layout where the CA lives inside the server
 // secret itself.

@@ -59,6 +59,9 @@ type Config struct {
 	BackupS3Region            string
 	BackupS3ForcePathStyle    bool
 	BackupS3CredentialsSecret string
+	BackupS3CASecret          string
+	BackupS3CAKey             string
+	BackupS3Insecure          bool
 
 	BackupPVCClaim   string
 	BackupPVCSubPath string
@@ -91,6 +94,9 @@ func bindFlags(cmd *cobra.Command, cfg *Config) {
 	f.StringVar(&cfg.BackupS3Region, "backup-s3-region", "", "S3 region")
 	f.BoolVar(&cfg.BackupS3ForcePathStyle, "backup-s3-force-path-style", false, "Use path-style S3 addressing (MinIO/Ceph)")
 	f.StringVar(&cfg.BackupS3CredentialsSecret, "backup-s3-credentials-secret", "", "Secret with AWS_ACCESS_KEY_ID/AWS_SECRET_ACCESS_KEY, required in EVERY migrated cluster's namespace")
+	f.StringVar(&cfg.BackupS3CASecret, "backup-s3-ca-secret", "", "Secret with a PEM CA bundle for a private-CA S3 endpoint, required in EVERY migrated cluster's namespace")
+	f.StringVar(&cfg.BackupS3CAKey, "backup-s3-ca-key", "ca.crt", "Key of the CA bundle in --backup-s3-ca-secret")
+	f.BoolVar(&cfg.BackupS3Insecure, "backup-s3-insecure-skip-tls-verify", false, "Do not verify the S3 endpoint's certificate (prefer --backup-s3-ca-secret)")
 	f.StringVar(&cfg.BackupPVCClaim, "backup-pvc-claim", "", "PVC for backup storage, required in EVERY migrated cluster's namespace (mutually exclusive with the s3 flags)")
 	f.StringVar(&cfg.BackupPVCSubPath, "backup-pvc-subpath", "", "Subdirectory within the backup PVC")
 }
@@ -106,6 +112,15 @@ func (cfg *Config) validate() error {
 
 	s3 := cfg.BackupS3Endpoint != "" || cfg.BackupS3Bucket != "" || cfg.BackupS3CredentialsSecret != ""
 	pvc := cfg.BackupPVCClaim != ""
+	s3TLS := cfg.BackupS3CASecret != "" || cfg.BackupS3Insecure
+	switch {
+	case cfg.BackupS3CASecret != "" && cfg.BackupS3Insecure:
+		return fmt.Errorf("--backup-s3-ca-secret and --backup-s3-insecure-skip-tls-verify are mutually exclusive")
+	case cfg.BackupS3CASecret != "" && cfg.BackupS3CAKey == "":
+		return fmt.Errorf("--backup-s3-ca-key must not be empty")
+	case s3TLS && !s3:
+		return fmt.Errorf("--backup-s3-ca-secret and --backup-s3-insecure-skip-tls-verify apply only to an S3 backup destination")
+	}
 	switch {
 	case cfg.SkipBackup && (s3 || pvc):
 		return fmt.Errorf("--skip-backup contradicts the --backup-* destination flags; drop one side")
