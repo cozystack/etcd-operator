@@ -1112,6 +1112,7 @@ spec:
                                   CASecretRef selects a PEM CA bundle, in a Secret in the cluster's
                                   namespace, that is trusted in addition to the system roots when verifying
                                   the endpoint's certificate. Use it for an endpoint behind a private CA.
+                                  The Secret must exist: optional is refused.
                                 properties:
                                   key:
                                     description: The key of the secret to select from.  Must
@@ -1185,6 +1186,14 @@ spec:
                                 are mutually exclusive
                               rule: '!(has(self.caSecretRef) && has(self.insecureSkipTLSVerify)
                                 && self.insecureSkipTLSVerify)'
+                            - message: s3.caSecretRef needs both name and key
+                              rule: '!has(self.caSecretRef) || (has(self.caSecretRef.name)
+                                && size(self.caSecretRef.name) > 0 && size(self.caSecretRef.key)
+                                > 0)'
+                            - message: 's3.caSecretRef cannot be optional: without
+                                the bundle the agent cannot verify the endpoint'
+                              rule: '!has(self.caSecretRef) || !has(self.caSecretRef.optional)
+                                || !self.caSecretRef.optional'
                         type: object
                         x-kubernetes-validations:
                         - message: exactly one of destination.s3 or destination.pvc

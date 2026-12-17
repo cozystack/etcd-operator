@@ -273,6 +273,9 @@ func TestBuildSnapshotJob_S3PrivateCA(t *testing.T) {
 		len(v.Secret.Items) != 1 || v.Secret.Items[0].Key != "bundle.pem" || v.Secret.Items[0].Path != "ca.crt" {
 		t.Fatalf("s3-ca volume = %+v, want Secret s3-ca with bundle.pem projected as ca.crt", v)
 	}
+	if v.Secret.Optional != nil && *v.Secret.Optional {
+		t.Error("s3-ca volume is optional; a missing CA Secret must hold the Pod at ContainerCreating, not start an agent that cannot verify the endpoint")
+	}
 	ctr := pod.Containers[0]
 	if m, ok := mountByName(ctr.VolumeMounts, "s3-ca"); !ok || !m.ReadOnly {
 		t.Errorf("s3-ca mount = %+v, want read-only", m)

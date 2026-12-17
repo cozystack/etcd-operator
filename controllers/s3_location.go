@@ -51,7 +51,6 @@ func S3LocationPodConfig(s3 *lll.S3SnapshotLocation) ([]corev1.EnvVar, []corev1.
 		VolumeSource: corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{
 			SecretName: ref.Name,
 			Items:      []corev1.KeyToPath{{Key: ref.Key, Path: s3CAFileName}},
-			Optional:   ref.Optional,
 		}},
 	}}
 	mounts := []corev1.VolumeMount{{Name: s3CAVolumeName, MountPath: s3CAMountPath, ReadOnly: true}}

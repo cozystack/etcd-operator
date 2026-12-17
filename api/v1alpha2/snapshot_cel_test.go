@@ -363,4 +363,38 @@ func TestCEL_S3CAExcludesInsecure(t *testing.T) {
 		}
 		_ = k8s.Delete(ctx, b)
 	})
+
+	// Each of these renders a Pod the apiserver or the agent refuses later,
+	// with nothing on the EtcdSnapshot status to say why.
+	for _, tc := range []struct {
+		name, want string
+		mutate     func(*corev1.SecretKeySelector)
+	}{
+		{"ca-no-name", "needs both name and key", func(r *corev1.SecretKeySelector) { r.Name = "" }},
+		{"ca-no-key", "needs both name and key", func(r *corev1.SecretKeySelector) { r.Key = "" }},
+		{"ca-optional", "cannot be optional", func(r *corev1.SecretKeySelector) { yes := true; r.Optional = &yes }},
+	} {
+		t.Run(tc.name+" rejected", func(t *testing.T) {
+			b := snapshotWith(tc.name, false)
+			tc.mutate(b.Spec.Destination.S3.CASecretRef)
+			err := k8s.Create(ctx, b)
+			if err == nil {
+				_ = k8s.Delete(ctx, b)
+				t.Fatalf("apiserver accepted caSecretRef %+v", *b.Spec.Destination.S3.CASecretRef)
+			}
+			if !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("error = %v, want it to mention %q", err, tc.want)
+			}
+		})
+	}
+
+	t.Run("caSecretRef optional false accepted", func(t *testing.T) {
+		b := snapshotWith("ca-optional-false", false)
+		no := false
+		b.Spec.Destination.S3.CASecretRef.Optional = &no
+		if err := k8s.Create(ctx, b); err != nil {
+			t.Fatalf("apiserver rejected optional: false: %v", err)
+		}
+		_ = k8s.Delete(ctx, b)
+	})
 }
