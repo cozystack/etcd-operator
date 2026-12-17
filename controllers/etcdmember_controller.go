@@ -963,21 +963,10 @@ func restoreInitContainers(member *lll.EtcdMember, peerAddr, operatorImage, etcd
 
 	switch {
 	case src.S3 != nil:
-		s3 := src.S3
-		env = append(env,
-			corev1.EnvVar{Name: "SNAPSHOT_DEST_KIND", Value: "s3"},
-			corev1.EnvVar{Name: "S3_ENDPOINT", Value: s3.Endpoint},
-			corev1.EnvVar{Name: "S3_BUCKET", Value: s3.Bucket},
-			corev1.EnvVar{Name: "S3_KEY", Value: s3.Key}, // exact object key for restore
-			corev1.EnvVar{Name: "S3_REGION", Value: s3.Region},
-			corev1.EnvVar{Name: "S3_FORCE_PATH_STYLE", Value: fmt.Sprintf("%t", s3.ForcePathStyle)},
-			corev1.EnvVar{Name: "AWS_ACCESS_KEY_ID", ValueFrom: &corev1.EnvVarSource{SecretKeyRef: &corev1.SecretKeySelector{
-				LocalObjectReference: s3.CredentialsSecretRef, Key: "AWS_ACCESS_KEY_ID",
-			}}},
-			corev1.EnvVar{Name: "AWS_SECRET_ACCESS_KEY", ValueFrom: &corev1.EnvVarSource{SecretKeyRef: &corev1.SecretKeySelector{
-				LocalObjectReference: s3.CredentialsSecretRef, Key: "AWS_SECRET_ACCESS_KEY",
-			}}},
-		)
+		s3Env, s3Vols, s3Mounts := S3LocationPodConfig(src.S3)
+		env = append(env, s3Env...)
+		vols = append(vols, s3Vols...)
+		mounts = append(mounts, s3Mounts...)
 	case src.PVC != nil:
 		env = append(env,
 			corev1.EnvVar{Name: "SNAPSHOT_DEST_KIND", Value: "pvc"},

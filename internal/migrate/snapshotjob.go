@@ -19,6 +19,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	lll "github.com/cozystack/etcd-operator/api/v1alpha2"
+	"github.com/cozystack/etcd-operator/controllers"
 	"github.com/cozystack/etcd-operator/internal/migrate/legacy"
 )
 
@@ -113,21 +114,10 @@ func BuildSnapshotJob(name, namespace, clusterUID string, spec legacy.EtcdCluste
 
 	switch {
 	case dest.S3 != nil:
-		s3 := dest.S3
-		env = append(env,
-			corev1.EnvVar{Name: "SNAPSHOT_DEST_KIND", Value: "s3"},
-			corev1.EnvVar{Name: "S3_ENDPOINT", Value: s3.Endpoint},
-			corev1.EnvVar{Name: "S3_BUCKET", Value: s3.Bucket},
-			corev1.EnvVar{Name: "S3_KEY", Value: s3.Key},
-			corev1.EnvVar{Name: "S3_REGION", Value: s3.Region},
-			corev1.EnvVar{Name: "S3_FORCE_PATH_STYLE", Value: fmt.Sprintf("%t", s3.ForcePathStyle)},
-			corev1.EnvVar{Name: "AWS_ACCESS_KEY_ID", ValueFrom: &corev1.EnvVarSource{SecretKeyRef: &corev1.SecretKeySelector{
-				LocalObjectReference: s3.CredentialsSecretRef, Key: "AWS_ACCESS_KEY_ID",
-			}}},
-			corev1.EnvVar{Name: "AWS_SECRET_ACCESS_KEY", ValueFrom: &corev1.EnvVarSource{SecretKeyRef: &corev1.SecretKeySelector{
-				LocalObjectReference: s3.CredentialsSecretRef, Key: "AWS_SECRET_ACCESS_KEY",
-			}}},
-		)
+		s3Env, s3Vols, s3Mounts := controllers.S3LocationPodConfig(dest.S3)
+		env = append(env, s3Env...)
+		volumes = append(volumes, s3Vols...)
+		mounts = append(mounts, s3Mounts...)
 	case dest.PVC != nil:
 		env = append(env,
 			corev1.EnvVar{Name: "SNAPSHOT_DEST_KIND", Value: "pvc"},
