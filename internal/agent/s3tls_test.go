@@ -12,13 +12,22 @@ package agent
 
 import (
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/tls"
+	"crypto/x509"
+	"crypto/x509/pkix"
 	"encoding/pem"
+	"math/big"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
@@ -37,6 +46,41 @@ func privateCAEndpoint(t *testing.T) (*httptest.Server, string) {
 		t.Fatal(err)
 	}
 	return srv, caFile
+}
+
+func ownCertEndpoint(t *testing.T) (*httptest.Server, *x509.Certificate) {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tmpl := &x509.Certificate{
+		SerialNumber:          big.NewInt(1),
+		Subject:               pkix.Name{CommonName: "public-s3"},
+		NotBefore:             time.Now().Add(-time.Hour),
+		NotAfter:              time.Now().Add(time.Hour),
+		IsCA:                  true,
+		BasicConstraintsValid: true,
+		KeyUsage:              x509.KeyUsageDigitalSignature | x509.KeyUsageCertSign,
+		ExtKeyUsage:           []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+		IPAddresses:           []net.IP{net.IPv4(127, 0, 0, 1)},
+	}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cert, err := x509.ParseCertificate(der)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Length", "0")
+		w.WriteHeader(http.StatusOK)
+	}))
+	srv.TLS = &tls.Config{Certificates: []tls.Certificate{{Certificate: [][]byte{der}, PrivateKey: key}}}
+	srv.StartTLS()
+	t.Cleanup(srv.Close)
+	return srv, cert
 }
 
 func headObject(t *testing.T, d destination) error {
@@ -79,6 +123,26 @@ func TestS3ClientPrivateCA(t *testing.T) {
 			t.Fatalf("HeadObject with insecureSkipTLSVerify: %v", err)
 		}
 	})
+}
+
+// A bundle holding only the private CA must not cost the agent the system
+// roots: the same agent may also write to a publicly trusted endpoint.
+func TestS3ClientPrivateCAKeepsSystemRoots(t *testing.T) {
+	hermeticAWSEnv(t)
+	_, privateCAFile := privateCAEndpoint(t)
+	// httptest's built-in certificate would also be the private CA above, so
+	// the public endpoint gets a key of its own.
+	public, publicCert := ownCertEndpoint(t)
+	roots := x509.NewCertPool()
+	roots.AddCert(publicCert)
+	orig := systemCertPool
+	systemCertPool = func() (*x509.CertPool, error) { return roots.Clone(), nil }
+	t.Cleanup(func() { systemCertPool = orig })
+
+	d := destination{kind: "s3", s3Endpoint: public.URL, s3PathStyle: true, s3CAFile: privateCAFile}
+	if err := headObject(t, d); err != nil {
+		t.Fatalf("HeadObject to a system-trusted endpoint with a private CA bundle set: %v", err)
+	}
 }
 
 func TestS3ClientRejectsCAFileWithoutPEM(t *testing.T) {

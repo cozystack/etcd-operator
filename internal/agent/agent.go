@@ -232,6 +232,10 @@ func (d destination) s3Client(ctx context.Context) (*s3.Client, error) {
 	}), nil
 }
 
+// systemCertPool is the base the S3 CA bundle is added to; a variable so a
+// test can stand in for the platform roots.
+var systemCertPool = x509.SystemCertPool
+
 // s3HTTPClient returns the HTTP client for an endpoint that needs its own TLS
 // trust, or nil to keep the SDK default. The private CA is added to the system
 // roots rather than replacing them, so a bundle holding only the private CA
@@ -249,7 +253,7 @@ func (d destination) s3HTTPClient() (*awshttp.BuildableClient, error) {
 		if err != nil {
 			return nil, fmt.Errorf("read S3 CA bundle: %w", err)
 		}
-		pool, err := x509.SystemCertPool()
+		pool, err := systemCertPool()
 		if err != nil || pool == nil {
 			pool = x509.NewCertPool()
 		}
