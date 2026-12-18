@@ -532,6 +532,18 @@ func (r *EtcdMemberReconciler) ensurePod(ctx context.Context, member *lll.EtcdMe
 		clusterFormed = cluster.Status.ClusterID != ""
 	}
 
+	// A restore Secret the init container cannot read would leave the seed in
+	// ContainerCreating or CreateContainerConfigError with no deadline.
+	if restorePending(member, clusterFormed) && member.Spec.Restore.Source.S3 != nil {
+		missing, err := S3LocationSecretsMissing(ctx, r.Client, member.Namespace, member.Spec.Restore.Source.S3)
+		if err != nil {
+			return err
+		}
+		if missing != "" {
+			return fmt.Errorf("member %q restore source: %s", member.Name, missing)
+		}
+	}
+
 	// A seed carrying a restore spec needs the operator image for its restore
 	// init container. Refuse to create the Pod with an empty image — an
 	// unschedulable/empty-image Pod would brick cluster bootstrap with an
@@ -975,6 +987,12 @@ func restoreInitContainers(member *lll.EtcdMember, peerAddr, operatorImage, etcd
 	switch {
 	case src.S3 != nil:
 		s3Env, s3Vols, s3Mounts := S3LocationPodConfig(src.S3)
+		// The Pod that ran the restore keeps these references for life, and the
+		// kubelet re-runs init containers when it recreates the sandbox (node
+		// reboot). The agent skips an initialized data dir before it reads
+		// them, so optional lets the restore's Secrets go once it is done;
+		// before bootstrap ensurePod refuses to create the Pod without them.
+		markSecretRefsOptional(s3Env, s3Vols)
 		env = append(env, s3Env...)
 		vols = append(vols, s3Vols...)
 		mounts = append(mounts, s3Mounts...)
@@ -1433,4 +1451,17 @@ func (r *EtcdMemberReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		Owns(&corev1.Pod{}).
 		Owns(&corev1.PersistentVolumeClaim{}).
 		Complete(r)
+}
+
+func markSecretRefsOptional(env []corev1.EnvVar, vols []corev1.Volume) {
+	for i := range env {
+		if vf := env[i].ValueFrom; vf != nil && vf.SecretKeyRef != nil {
+			vf.SecretKeyRef.Optional = ptrBool(true)
+		}
+	}
+	for i := range vols {
+		if vols[i].Secret != nil {
+			vols[i].Secret.Optional = ptrBool(true)
+		}
+	}
 }
