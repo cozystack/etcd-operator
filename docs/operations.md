@@ -241,6 +241,10 @@ kubectl create secret generic s3-creds -n <ns> \
   --from-literal=AWS_ACCESS_KEY_ID=<key> \
   --from-literal=AWS_SECRET_ACCESS_KEY=<secret>
 
+# Only for an endpoint behind a private CA: its PEM bundle, in the same
+# namespace (see "Endpoint behind a private CA" below).
+# kubectl create secret generic s3-ca -n <ns> --from-file=ca.crt=<ca.pem>
+
 cat <<'EOF' | kubectl apply -f -
 apiVersion: etcd-operator.cozystack.io/v1alpha2
 kind: EtcdSnapshot
@@ -259,6 +263,12 @@ spec:
       forcePathStyle: true               # MinIO/Ceph typically require this
       credentialsSecretRef:
         name: s3-creds
+      # Endpoint behind a private CA: trust this PEM bundle as well.
+      # caSecretRef:
+      #   name: s3-ca
+      #   key: ca.crt
+      # Or skip verification (not with caSecretRef; never for a restore).
+      # insecureSkipTLSVerify: true
 EOF
 
 # Watch it reach Complete; status.artifact records where it landed.
@@ -322,6 +332,10 @@ spec:
           forcePathStyle: true
           credentialsSecretRef:
             name: s3-creds
+          # Endpoint behind a private CA: the same bundle the snapshot used.
+          # caSecretRef:
+          #   name: s3-ca
+          #   key: ca.crt
 EOF
 
 # The seed Pod runs two init containers before etcd starts, in this order:
