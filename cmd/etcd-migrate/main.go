@@ -63,6 +63,7 @@ artifact — it exists for disaster recovery. Skipping it requires an
 explicit --skip-backup.`,
 		SilenceUsage: true,
 		RunE: func(cmd *cobra.Command, args []string) error {
+			cfg.noteSetFlags(cmd)
 			if err := cfg.validate(); err != nil {
 				return err
 			}

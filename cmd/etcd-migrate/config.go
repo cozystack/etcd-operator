@@ -61,7 +61,10 @@ type Config struct {
 	BackupS3CredentialsSecret string
 	BackupS3CASecret          string
 	BackupS3CAKey             string
-	BackupS3Insecure          bool
+	// BackupS3CAKeySet reports --backup-s3-ca-key on the command line: the
+	// flag has a default, so its value alone cannot tell.
+	BackupS3CAKeySet bool
+	BackupS3Insecure bool
 
 	BackupPVCClaim   string
 	BackupPVCSubPath string
@@ -101,6 +104,12 @@ func bindFlags(cmd *cobra.Command, cfg *Config) {
 	f.StringVar(&cfg.BackupPVCSubPath, "backup-pvc-subpath", "", "Subdirectory within the backup PVC")
 }
 
+// noteSetFlags records which defaulted flags the command line set, for
+// validate.
+func (cfg *Config) noteSetFlags(cmd *cobra.Command) {
+	cfg.BackupS3CAKeySet = cmd.Flags().Changed("backup-s3-ca-key")
+}
+
 // validate cross-checks the flag set.
 func (cfg *Config) validate() error {
 	if _, _, err := splitRef(cfg.LegacyController); err != nil {
@@ -118,6 +127,8 @@ func (cfg *Config) validate() error {
 		return fmt.Errorf("--backup-s3-ca-secret and --backup-s3-insecure-skip-tls-verify are mutually exclusive")
 	case cfg.BackupS3CASecret != "" && cfg.BackupS3CAKey == "":
 		return fmt.Errorf("--backup-s3-ca-key must not be empty")
+	case cfg.BackupS3CAKeySet && cfg.BackupS3CASecret == "":
+		return fmt.Errorf("--backup-s3-ca-key needs --backup-s3-ca-secret")
 	case s3TLS && !s3:
 		return fmt.Errorf("--backup-s3-ca-secret and --backup-s3-insecure-skip-tls-verify apply only to an S3 backup destination")
 	}
