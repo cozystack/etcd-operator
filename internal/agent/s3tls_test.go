@@ -101,7 +101,7 @@ func headObject(t *testing.T, d destination) error {
 func TestS3ClientPrivateCA(t *testing.T) {
 	hermeticAWSEnv(t)
 	srv, caFile := privateCAEndpoint(t)
-	base := destination{kind: "s3", s3Endpoint: srv.URL, s3PathStyle: true}
+	base := destination{kind: "s3", s3Endpoint: srv.URL, s3PathStyle: true, s3AccessKey: "test", s3SecretKey: "test"}
 
 	t.Run("system roots reject the private CA", func(t *testing.T) {
 		err := headObject(t, base)
@@ -141,7 +141,7 @@ func TestS3ClientPrivateCAKeepsSystemRoots(t *testing.T) {
 	systemCertPool = func() (*x509.CertPool, error) { return roots.Clone(), nil }
 	t.Cleanup(func() { systemCertPool = orig })
 
-	d := destination{kind: "s3", s3Endpoint: public.URL, s3PathStyle: true, s3CAFile: privateCAFile}
+	d := destination{kind: "s3", s3Endpoint: public.URL, s3PathStyle: true, s3CAFile: privateCAFile, s3AccessKey: "test", s3SecretKey: "test"}
 	if err := headObject(t, d); err != nil {
 		t.Fatalf("HeadObject to a system-trusted endpoint with a private CA bundle set: %v", err)
 	}
@@ -174,6 +174,8 @@ func TestS3ClientReportsUnparsableCACertificate(t *testing.T) {
 }
 
 func TestLoadDestinationS3TLS(t *testing.T) {
+	t.Setenv(envS3AccessKey, "AK")
+	t.Setenv(envS3SecretKey, "SK")
 	t.Setenv(envDestKind, "s3")
 	t.Setenv(envS3Endpoint, "https://s3.example.internal")
 	t.Setenv(envS3Bucket, "b")
@@ -224,5 +226,18 @@ func TestS3ClientWarnsWhenVerificationIsOff(t *testing.T) {
 				t.Errorf("warning written = %v, want %v; got %q", warned, insecure, out.String())
 			}
 		})
+	}
+}
+
+// The client takes the location's own keys and nothing else: with them empty
+// it must not authenticate through the default chain, which here would find
+// the keys hermeticAWSEnv puts in the environment.
+func TestS3ClientUsesOnlyTheLocationKeys(t *testing.T) {
+	hermeticAWSEnv(t)
+	srv, caFile := privateCAEndpoint(t)
+	d := destination{kind: "s3", s3Endpoint: srv.URL, s3PathStyle: true, s3CAFile: caFile}
+	err := headObject(t, d)
+	if err == nil || !strings.Contains(err.Error(), "static credentials are empty") {
+		t.Fatalf("HeadObject without the location's keys = %v, want the empty static credentials error", err)
 	}
 }

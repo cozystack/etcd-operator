@@ -30,6 +30,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/aws"
 	awshttp "github.com/aws/aws-sdk-go-v2/aws/transport/http"
 	awsconfig "github.com/aws/aws-sdk-go-v2/config"
+	"github.com/aws/aws-sdk-go-v2/credentials"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	clientv3 "go.etcd.io/etcd/client/v3"
 )
@@ -74,7 +75,9 @@ const (
 	envS3PathStyle  = "S3_FORCE_PATH_STYLE"
 	envS3CAFile     = "S3_CA_FILE"                  // PEM bundle trusted on top of the system roots
 	envS3Insecure   = "S3_INSECURE_SKIP_TLS_VERIFY" // "true" turns off endpoint certificate checks
-	envPVCMountPath = "PVC_MOUNT_PATH"              // where the destination/source PVC is mounted
+	envS3AccessKey  = "AWS_ACCESS_KEY_ID"
+	envS3SecretKey  = "AWS_SECRET_ACCESS_KEY"
+	envPVCMountPath = "PVC_MOUNT_PATH" // where the destination/source PVC is mounted
 	envPVCSubPath   = "PVC_SUBPATH"
 
 	// restore-only.
@@ -100,6 +103,8 @@ type destination struct {
 	s3PathStyle bool
 	s3CAFile    string
 	s3Insecure  bool
+	s3AccessKey string
+	s3SecretKey string
 	pvcMount    string
 	pvcSubPath  string
 }
@@ -114,6 +119,8 @@ func loadDestination() (destination, error) {
 		s3PathStyle: os.Getenv(envS3PathStyle) == "true",
 		s3CAFile:    os.Getenv(envS3CAFile),
 		s3Insecure:  os.Getenv(envS3Insecure) == "true",
+		s3AccessKey: os.Getenv(envS3AccessKey),
+		s3SecretKey: os.Getenv(envS3SecretKey),
 		pvcMount:    os.Getenv(envPVCMountPath),
 		pvcSubPath:  os.Getenv(envPVCSubPath),
 	}
@@ -121,6 +128,12 @@ func loadDestination() (destination, error) {
 	case "s3":
 		if d.s3Bucket == "" || d.s3Endpoint == "" {
 			return d, fmt.Errorf("s3 destination requires %s and %s", envS3Endpoint, envS3Bucket)
+		}
+		// The restore init container reads the credentials Secret as
+		// optional, so a Secret deleted under a retrying restore leaves these
+		// empty rather than failing the container.
+		if d.s3AccessKey == "" || d.s3SecretKey == "" {
+			return d, fmt.Errorf("s3 destination requires %s and %s; is the Secret named by s3.credentialsSecretRef missing either key?", envS3AccessKey, envS3SecretKey)
 		}
 	case "pvc":
 		if d.pvcMount == "" {
@@ -191,15 +204,19 @@ func (d destination) localPath(name string) string {
 const s3RequestChecksumCalculation = aws.RequestChecksumCalculationWhenRequired
 
 // s3Client builds an S3 client honoring a custom endpoint, region and
-// path-style addressing. Credentials come from AWS_ACCESS_KEY_ID /
-// AWS_SECRET_ACCESS_KEY in the environment (loaded by the default config
-// chain). Used by BOTH the upload (snapshot) and download (restore) paths.
+// path-style addressing. Credentials are the location's own keys only: the
+// default chain would fall through to a shared profile, container credentials
+// or the node's instance role. Used by BOTH the upload (snapshot) and download
+// (restore) paths.
 func (d destination) s3Client(ctx context.Context) (*s3.Client, error) {
 	region := d.s3Region
 	if region == "" {
 		region = "us-east-1" // many S3-compatible endpoints ignore it but the SDK needs one
 	}
-	opts := []func(*awsconfig.LoadOptions) error{awsconfig.WithRegion(region)}
+	opts := []func(*awsconfig.LoadOptions) error{
+		awsconfig.WithRegion(region),
+		awsconfig.WithCredentialsProvider(credentials.NewStaticCredentialsProvider(d.s3AccessKey, d.s3SecretKey, "")),
+	}
 	httpClient, err := d.s3HTTPClient()
 	if err != nil {
 		return nil, err

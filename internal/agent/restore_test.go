@@ -54,6 +54,8 @@ func TestRunRestore_NoOpOnInitializedDataDir(t *testing.T) {
 // A restore S3 source needs the EXACT object key. An empty key must fail early
 // with a clear message rather than issuing a GetObject for "" deep in the run.
 func TestRunRestore_S3EmptyKeyFailsEarly(t *testing.T) {
+	t.Setenv(envS3AccessKey, "AK")
+	t.Setenv(envS3SecretKey, "SK")
 	dataDir := t.TempDir() // empty: no member/ dir, so the no-op gate is passed
 
 	t.Setenv(envDataDir, dataDir)
@@ -504,5 +506,47 @@ func TestRunRestore_PVCDirectorySourceFails(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "is a directory") {
 		t.Errorf("error did not mention the directory problem: %v", err)
+	}
+}
+
+// The restore init container reads its credentials Secret as optional, so a
+// Secret deleted under a retrying restore leaves the keys empty. The agent
+// must stop there rather than let the SDK fall through to a shared profile,
+// container credentials or the node's instance role.
+func TestRunRestore_S3WithoutCredentialsFailsBeforeAnyRequest(t *testing.T) {
+	for name, keys := range map[string][2]string{
+		"both missing":       {"", ""},
+		"access key missing": {"", "SK"},
+		"secret key missing": {"AK", ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Setenv(envDataDir, t.TempDir())
+			t.Setenv(envDestKind, "s3")
+			t.Setenv(envS3Endpoint, "https://s3.example.com")
+			t.Setenv(envS3Bucket, "etcd")
+			t.Setenv(envS3Key, "snapshots/b1.db")
+			t.Setenv(envS3AccessKey, keys[0])
+			t.Setenv(envS3SecretKey, keys[1])
+			err := RunRestore(context.Background())
+			if err == nil || !strings.Contains(err.Error(), "s3.credentialsSecretRef") {
+				t.Fatalf("RunRestore = %v, want an error naming the credentials Secret", err)
+			}
+		})
+	}
+}
+
+// An initialized data dir needs no credentials: the Pod that ran the restore
+// re-runs it after a sandbox recreation, possibly with its Secret gone.
+func TestRunRestore_InitializedDataDirNeedsNoCredentials(t *testing.T) {
+	dataDir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(dataDir, "member"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv(envDataDir, dataDir)
+	t.Setenv(envDestKind, "s3")
+	t.Setenv(envS3AccessKey, "")
+	t.Setenv(envS3SecretKey, "")
+	if err := RunRestore(context.Background()); err != nil {
+		t.Fatalf("RunRestore on an initialized data dir = %v, want nil", err)
 	}
 }

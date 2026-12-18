@@ -125,6 +125,8 @@ func TestLocalPath(t *testing.T) {
 
 func TestLoadDestination(t *testing.T) {
 	t.Run("s3 valid", func(t *testing.T) {
+		t.Setenv(envS3AccessKey, "AK")
+		t.Setenv(envS3SecretKey, "SK")
 		t.Setenv(envDestKind, "s3")
 		t.Setenv(envS3Endpoint, "https://s3.example.com")
 		t.Setenv(envS3Bucket, "bucket")
