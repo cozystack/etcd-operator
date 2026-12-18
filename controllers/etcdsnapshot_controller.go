@@ -159,6 +159,18 @@ func (r *EtcdSnapshotReconciler) Reconcile(ctx context.Context, req ctrl.Request
 			return r.fail(ctx, snapshot, "SnapshotJobLost",
 				"snapshot Job completed or was removed before its snapshot could be recorded; not re-running to avoid a duplicate snapshot")
 		}
+		// A Secret the Job cannot read holds its Pod in FailedMount or
+		// CreateContainerConfigError until activeDeadlineSeconds, and the
+		// snapshot then fails as DeadlineExceeded with no word of the Secret.
+		if s3 := snapshot.Spec.Destination.S3; s3 != nil {
+			missing, err := S3LocationSecretsMissing(ctx, r.APIReader, snapshot.Namespace, s3)
+			if err != nil {
+				return ctrl.Result{}, err
+			}
+			if missing != "" {
+				return r.fail(ctx, snapshot, "S3SecretMissing", missing)
+			}
+		}
 		job = buildSnapshotJob(snapshot, cluster, r.OperatorImage)
 		if err := controllerutil.SetControllerReference(snapshot, job, r.Scheme); err != nil {
 			return ctrl.Result{}, err

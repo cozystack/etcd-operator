@@ -11,9 +11,13 @@ You may obtain a copy of the License at
 package controllers
 
 import (
+	"context"
 	"fmt"
 
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/types"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	lll "github.com/cozystack/etcd-operator/api/v1alpha2"
 )
@@ -62,3 +66,40 @@ const (
 	s3CAMountPath  = "/etc/etcd-operator/s3-ca"
 	s3CAFileName   = "ca.crt"
 )
+
+// S3LocationSecretsMissing names the first Secret or key the S3 location
+// refers to that namespace lacks, and returns "" when every one is there. A
+// Pod built from S3LocationPodConfig with such a reference never starts: the
+// Secret or key surfaces only as FailedMount or CreateContainerConfigError on
+// the Pod, so a caller checks it before creating one.
+func S3LocationSecretsMissing(ctx context.Context, r client.Reader, namespace string, s3 *lll.S3SnapshotLocation) (string, error) {
+	type ref struct{ name, key, role string }
+	refs := []ref{
+		{s3.CredentialsSecretRef.Name, "AWS_ACCESS_KEY_ID", "credentialsSecretRef"},
+		{s3.CredentialsSecretRef.Name, "AWS_SECRET_ACCESS_KEY", "credentialsSecretRef"},
+	}
+	if ca := s3.CASecretRef; ca != nil {
+		refs = append(refs, ref{ca.Name, ca.Key, "caSecretRef"})
+	}
+	secrets := map[string]*corev1.Secret{}
+	for _, ref := range refs {
+		secret, seen := secrets[ref.name]
+		if !seen {
+			secret = &corev1.Secret{}
+			if err := r.Get(ctx, types.NamespacedName{Namespace: namespace, Name: ref.name}, secret); err != nil {
+				if !apierrors.IsNotFound(err) {
+					return "", err
+				}
+				secret = nil
+			}
+			secrets[ref.name] = secret
+		}
+		if secret == nil {
+			return fmt.Sprintf("s3.%s: Secret %s/%s not found", ref.role, namespace, ref.name), nil
+		}
+		if _, ok := secret.Data[ref.key]; !ok {
+			return fmt.Sprintf("s3.%s: Secret %s/%s has no key %q", ref.role, namespace, ref.name, ref.key), nil
+		}
+	}
+	return "", nil
+}

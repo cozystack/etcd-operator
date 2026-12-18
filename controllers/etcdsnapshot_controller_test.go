@@ -12,13 +12,16 @@ package controllers
 
 import (
 	"context"
+	"strings"
 	"testing"
 
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	lll "github.com/cozystack/etcd-operator/api/v1alpha2"
 )
@@ -73,7 +76,7 @@ func TestSnapshotReconcile_MissingClusterFails(t *testing.T) {
 func TestSnapshotReconcile_CreatesJobAndStarts(t *testing.T) {
 	cluster := &lll.EtcdCluster{ObjectMeta: metav1.ObjectMeta{Name: "c1", Namespace: "ns"}}
 	snapshot := s3Snapshot("b1", "c1")
-	c, s := newTestClient(t, cluster, snapshot)
+	c, s := newTestClient(t, cluster, snapshot, s3CredsSecret())
 	r := &EtcdSnapshotReconciler{Client: c, Scheme: s, APIReader: c, OperatorImage: "operator:latest"}
 
 	reconcileSnapshot(t, r, "b1") // stamps Pending
@@ -206,7 +209,7 @@ func TestSnapshotReconcile_AuthNeverLatchesFails(t *testing.T) {
 func TestSnapshotReconcile_NoStaleInProgressConditionOnFailure(t *testing.T) {
 	cluster := &lll.EtcdCluster{ObjectMeta: metav1.ObjectMeta{Name: "c1", Namespace: "ns"}}
 	snapshot := s3Snapshot("b1", "c1")
-	c, s := newTestClient(t, cluster, snapshot)
+	c, s := newTestClient(t, cluster, snapshot, s3CredsSecret())
 	r := &EtcdSnapshotReconciler{Client: c, Scheme: s, APIReader: c, OperatorImage: "operator:latest"}
 
 	reconcileSnapshot(t, r, "b1") // Pending
@@ -507,4 +510,70 @@ func TestParseSnapshotMarker(t *testing.T) {
 			t.Error("expected error for an int64-overflowing size")
 		}
 	})
+}
+
+func s3CredsSecret() *corev1.Secret {
+	return &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{Name: "s3-creds", Namespace: "ns"},
+		Data:       map[string][]byte{"AWS_ACCESS_KEY_ID": []byte("AK"), "AWS_SECRET_ACCESS_KEY": []byte("SK")},
+	}
+}
+
+// A Secret the snapshot Job cannot read would hold its Pod until the Job's
+// deadline and fail the snapshot as DeadlineExceeded. The reconcile names the
+// Secret instead and creates no Job.
+func TestSnapshotReconcile_MissingS3SecretFails(t *testing.T) {
+	ca := &corev1.SecretKeySelector{LocalObjectReference: corev1.LocalObjectReference{Name: "s3-ca"}, Key: "ca.crt"}
+	cases := []struct {
+		name    string
+		secrets []client.Object
+		ca      *corev1.SecretKeySelector
+		want    string
+	}{
+		{name: "credentials Secret missing", want: "Secret ns/s3-creds not found"},
+		{
+			name: "credentials key missing",
+			secrets: []client.Object{&corev1.Secret{
+				ObjectMeta: metav1.ObjectMeta{Name: "s3-creds", Namespace: "ns"},
+				Data:       map[string][]byte{"AWS_ACCESS_KEY_ID": []byte("AK")},
+			}},
+			want: `has no key "AWS_SECRET_ACCESS_KEY"`,
+		},
+		{name: "CA Secret missing", secrets: []client.Object{s3CredsSecret()}, ca: ca, want: "s3.caSecretRef: Secret ns/s3-ca not found"},
+		{
+			name: "CA key missing",
+			secrets: []client.Object{s3CredsSecret(), &corev1.Secret{
+				ObjectMeta: metav1.ObjectMeta{Name: "s3-ca", Namespace: "ns"},
+				Data:       map[string][]byte{"tls.crt": []byte("PEM")},
+			}},
+			ca:   ca,
+			want: `Secret ns/s3-ca has no key "ca.crt"`,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			cluster := &lll.EtcdCluster{ObjectMeta: metav1.ObjectMeta{Name: "c1", Namespace: "ns"}}
+			snapshot := s3Snapshot("b1", "c1")
+			snapshot.Spec.Destination.S3.CASecretRef = tc.ca
+			c, s := newTestClient(t, append([]client.Object{cluster, snapshot}, tc.secrets...)...)
+			r := &EtcdSnapshotReconciler{Client: c, Scheme: s, APIReader: c, OperatorImage: "operator:latest"}
+			reconcileSnapshot(t, r, "b1")
+			reconcileSnapshot(t, r, "b1")
+			got := mustGet(t, c, "b1", "ns", &lll.EtcdSnapshot{})
+			if got.Status.Phase != lll.EtcdSnapshotStatusPhaseFailed {
+				t.Fatalf("phase = %q, want Failed", got.Status.Phase)
+			}
+			ready := meta.FindStatusCondition(got.Status.Conditions, lll.SnapshotReady)
+			if ready == nil || ready.Reason != "S3SecretMissing" || !strings.Contains(ready.Message, tc.want) {
+				t.Errorf("Ready = %+v, want reason S3SecretMissing naming %q", ready, tc.want)
+			}
+			jobs := &batchv1.JobList{}
+			if err := c.List(context.Background(), jobs); err != nil {
+				t.Fatalf("list Jobs: %v", err)
+			}
+			if len(jobs.Items) != 0 {
+				t.Errorf("a snapshot Job was created although its Pod could not start")
+			}
+		})
+	}
 }
