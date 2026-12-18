@@ -273,3 +273,54 @@ func TestBuildPod_RestoreInitContainerS3PrivateCA(t *testing.T) {
 		t.Errorf("S3_CA_FILE = %q, want the mounted ca.crt", vals["S3_CA_FILE"])
 	}
 }
+
+// spec.restore is never cleared, so the seed Pod is rebuilt from it on every
+// drain or eviction. Once the member has bootstrapped, that Pod must not
+// reference the restore's Secrets: deleting them after a restore is expected,
+// and a Pod still mounting the CA, or reading the credentials into env, would
+// stick in ContainerCreating.
+func TestBuildPod_NoRestoreAfterBootstrap(t *testing.T) {
+	restore := &lll.RestoreSpec{Source: lll.SnapshotLocation{
+		S3: &lll.S3SnapshotLocation{
+			Endpoint:             "https://minio.svc:9000",
+			Bucket:               "etcd",
+			Key:                  "snapshots/b1.db",
+			CredentialsSecretRef: corev1.LocalObjectReference{Name: "s3-creds"},
+			CASecretRef: &corev1.SecretKeySelector{
+				LocalObjectReference: corev1.LocalObjectReference{Name: "s3-ca"},
+				Key:                  "ca.crt",
+			},
+		},
+	}}
+	r := &EtcdMemberReconciler{Scheme: testScheme(t), OperatorImage: "operator:latest"}
+	cases := map[string]struct {
+		memberID      string
+		clusterFormed bool
+	}{
+		"seen in the member list": {memberID: "ae36f238164a08ad"},
+		"cluster formed":          {clusterFormed: true},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			m := seedMember(restore)
+			m.Status.MemberID = tc.memberID
+			pod := r.buildPod(m, tc.clusterFormed)
+			if names := initContainerNames(pod); len(names) != 0 {
+				t.Errorf("init containers = %v, want none once bootstrapped", names)
+			}
+			if _, ok := volumeByName(pod.Spec.Volumes, "s3-ca"); ok {
+				t.Error("s3-ca volume still rendered once bootstrapped")
+			}
+			for _, c := range pod.Spec.Containers {
+				for _, e := range c.Env {
+					if e.ValueFrom != nil && e.ValueFrom.SecretKeyRef != nil && e.ValueFrom.SecretKeyRef.Name == "s3-creds" {
+						t.Errorf("container %s still reads %s from the credentials Secret", c.Name, e.Name)
+					}
+				}
+			}
+		})
+	}
+	if _, ok := findInitContainer(r.buildPod(seedMember(restore), false), "restore"); !ok {
+		t.Error("a seed that has not bootstrapped lost its restore init container")
+	}
+}

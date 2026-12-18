@@ -524,22 +524,22 @@ func (r *EtcdMemberReconciler) ensurePod(ctx context.Context, member *lll.EtcdMe
 		return err
 	}
 
-	// A seed carrying a restore spec needs the operator image for its restore
-	// init container. Refuse to create the Pod with an empty image — an
-	// unschedulable/empty-image Pod would brick cluster bootstrap with an
-	// opaque failure. Erroring here triggers the standard backoff requeue and
-	// surfaces a clear reason.
-	if member.Spec.Restore != nil && r.OperatorImage == "" {
-		return fmt.Errorf("member %q requests a restore but the operator image is not configured "+
-			"(set --operator-image / OPERATOR_IMAGE); refusing to create a seed Pod with an empty restore image", member.Name)
-	}
-
 	// A missing/unreadable parent is treated as "not formed": that can only
 	// happen before the cluster exists or while it is being deleted, and the
 	// member's own MemberID still guards the seed case independently.
 	clusterFormed := false
 	if cluster, cErr := r.clusterFor(ctx, member); cErr == nil {
 		clusterFormed = cluster.Status.ClusterID != ""
+	}
+
+	// A seed carrying a restore spec needs the operator image for its restore
+	// init container. Refuse to create the Pod with an empty image — an
+	// unschedulable/empty-image Pod would brick cluster bootstrap with an
+	// opaque failure. Erroring here triggers the standard backoff requeue and
+	// surfaces a clear reason.
+	if restorePending(member, clusterFormed) && r.OperatorImage == "" {
+		return fmt.Errorf("member %q requests a restore but the operator image is not configured "+
+			"(set --operator-image / OPERATOR_IMAGE); refusing to create a seed Pod with an empty restore image", member.Name)
 	}
 
 	pod = r.buildPod(member, clusterFormed)
@@ -679,6 +679,17 @@ func optionFlags(o *lll.EtcdOptions) []string {
 		flags = append(flags, fmt.Sprintf("--snapshot-count=%d", *o.SnapshotCount))
 	}
 	return flags
+}
+
+// restorePending reports whether the seed still has to populate its data dir
+// from spec.restore. It reads the phase signals --initial-cluster-state does:
+// once the member has been seen in etcd's member list or the cluster has
+// latched a clusterID, an empty data dir is data loss rather than a pending
+// bootstrap, and restoring a snapshot into it would fork the cluster. Past
+// that point the restore's Secrets may be gone, so a recreated seed Pod must
+// not reference them.
+func restorePending(member *lll.EtcdMember, clusterFormed bool) bool {
+	return member.Spec.Restore != nil && member.Status.MemberID == "" && !clusterFormed
 }
 
 // buildPod renders a member's Pod. clusterFormed reports whether the parent
@@ -836,11 +847,11 @@ func (r *EtcdMemberReconciler) buildPod(member *lll.EtcdMember, clusterFormed bo
 
 	etcdImage := resolveEtcdImage(member, r.EtcdImageRepository)
 
-	// Restore initContainers: when the seed carries a restore spec, populate
-	// the data dir from the snapshot before etcd starts. The agent no-ops if
-	// the data dir is already initialized, so it's safe across Pod restarts.
+	// Restore initContainers: while the seed still bootstraps, populate the
+	// data dir from the snapshot before etcd starts. The agent no-ops if the
+	// data dir is already initialized, so it's safe across Pod restarts.
 	var initContainers []corev1.Container
-	if member.Spec.Restore != nil {
+	if restorePending(member, clusterFormed) {
 		ics, extraVols := restoreInitContainers(member, pAddr, r.OperatorImage, etcdImage)
 		initContainers = append(initContainers, ics...)
 		volumes = append(volumes, extraVols...)
