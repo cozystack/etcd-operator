@@ -48,6 +48,10 @@ var snapshotMarker = regexp.MustCompile(`snapshot uploaded: uri="(.+?)" size=(\d
 // requeueing forever and piling up Pending snapshots under a CronJob driver.
 const snapshotAuthLatchTimeout = 15 * time.Minute
 
+// snapshotSecretWaitTimeout bounds how long a snapshot waits for an S3 Secret
+// it refers to before failing.
+const snapshotSecretWaitTimeout = 15 * time.Minute
+
 // EtcdSnapshotReconciler reconciles EtcdSnapshot objects by running a snapshot Job.
 type EtcdSnapshotReconciler struct {
 	client.Client
@@ -168,7 +172,18 @@ func (r *EtcdSnapshotReconciler) Reconcile(ctx context.Context, req ctrl.Request
 				return ctrl.Result{}, err
 			}
 			if missing != "" {
-				return r.fail(ctx, snapshot, "S3SecretMissing", missing)
+				// A Secret applied alongside the snapshot, or synced in by
+				// another controller, may land a little later; wait for it
+				// as the Job's Pod would have, but name it.
+				if time.Since(snapshot.CreationTimestamp.Time) > snapshotSecretWaitTimeout {
+					return r.fail(ctx, snapshot, "S3SecretMissing",
+						fmt.Sprintf("%s after %s", missing, snapshotSecretWaitTimeout))
+				}
+				if _, err := r.setPhase(ctx, snapshot, lll.EtcdSnapshotStatusPhasePending,
+					metav1.ConditionFalse, "S3SecretMissing", missing); err != nil {
+					return ctrl.Result{}, err
+				}
+				return ctrl.Result{RequeueAfter: 10 * time.Second}, nil
 			}
 		}
 		job = buildSnapshotJob(snapshot, cluster, r.OperatorImage)

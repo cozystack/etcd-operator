@@ -521,16 +521,22 @@ func s3CredsSecret() *corev1.Secret {
 
 // A Secret the snapshot Job cannot read would hold its Pod until the Job's
 // deadline and fail the snapshot as DeadlineExceeded. The reconcile names the
-// Secret instead and creates no Job.
-func TestSnapshotReconcile_MissingS3SecretFails(t *testing.T) {
+// Secret on the Pending snapshot instead, creates no Job, and goes on once the
+// Secret arrives: one applied next to the snapshot may land a little later.
+func TestSnapshotReconcile_WaitsForAMissingS3Secret(t *testing.T) {
 	ca := &corev1.SecretKeySelector{LocalObjectReference: corev1.LocalObjectReference{Name: "s3-ca"}, Key: "ca.crt"}
+	caSecret := &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{Name: "s3-ca", Namespace: "ns"},
+		Data:       map[string][]byte{"ca.crt": []byte("PEM")},
+	}
 	cases := []struct {
 		name    string
 		secrets []client.Object
 		ca      *corev1.SecretKeySelector
+		arrives client.Object
 		want    string
 	}{
-		{name: "credentials Secret missing", want: "Secret ns/s3-creds not found"},
+		{name: "credentials Secret missing", arrives: s3CredsSecret(), want: "Secret ns/s3-creds not found"},
 		{
 			name: "credentials key missing",
 			secrets: []client.Object{&corev1.Secret{
@@ -539,7 +545,7 @@ func TestSnapshotReconcile_MissingS3SecretFails(t *testing.T) {
 			}},
 			want: `has no key "AWS_SECRET_ACCESS_KEY"`,
 		},
-		{name: "CA Secret missing", secrets: []client.Object{s3CredsSecret()}, ca: ca, want: "s3.caSecretRef: Secret ns/s3-ca not found"},
+		{name: "CA Secret missing", secrets: []client.Object{s3CredsSecret()}, ca: ca, arrives: caSecret, want: "s3.caSecretRef: Secret ns/s3-ca not found"},
 		{
 			name: "CA key missing",
 			secrets: []client.Object{s3CredsSecret(), &corev1.Secret{
@@ -555,13 +561,16 @@ func TestSnapshotReconcile_MissingS3SecretFails(t *testing.T) {
 			cluster := &lll.EtcdCluster{ObjectMeta: metav1.ObjectMeta{Name: "c1", Namespace: "ns"}}
 			snapshot := s3Snapshot("b1", "c1")
 			snapshot.Spec.Destination.S3.CASecretRef = tc.ca
+			snapshot.CreationTimestamp = metav1.Now()
 			c, s := newTestClient(t, append([]client.Object{cluster, snapshot}, tc.secrets...)...)
 			r := &EtcdSnapshotReconciler{Client: c, Scheme: s, APIReader: c, OperatorImage: "operator:latest"}
 			reconcileSnapshot(t, r, "b1")
-			reconcileSnapshot(t, r, "b1")
+			if res := reconcileSnapshot(t, r, "b1"); res.RequeueAfter <= 0 {
+				t.Errorf("result = %+v, want a requeue while the Secret is missing", res)
+			}
 			got := mustGet(t, c, "b1", "ns", &lll.EtcdSnapshot{})
-			if got.Status.Phase != lll.EtcdSnapshotStatusPhaseFailed {
-				t.Fatalf("phase = %q, want Failed", got.Status.Phase)
+			if got.Status.Phase != lll.EtcdSnapshotStatusPhasePending {
+				t.Fatalf("phase = %q, want Pending", got.Status.Phase)
 			}
 			ready := meta.FindStatusCondition(got.Status.Conditions, lll.SnapshotReady)
 			if ready == nil || ready.Reason != "S3SecretMissing" || !strings.Contains(ready.Message, tc.want) {
@@ -572,8 +581,38 @@ func TestSnapshotReconcile_MissingS3SecretFails(t *testing.T) {
 				t.Fatalf("list Jobs: %v", err)
 			}
 			if len(jobs.Items) != 0 {
-				t.Errorf("a snapshot Job was created although its Pod could not start")
+				t.Fatalf("a snapshot Job was created although its Pod could not start")
+			}
+			if tc.arrives == nil {
+				return
+			}
+			if err := c.Create(context.Background(), tc.arrives); err != nil {
+				t.Fatalf("create the Secret: %v", err)
+			}
+			reconcileSnapshot(t, r, "b1")
+			mustGet(t, c, "b1-snapshot", "ns", &batchv1.Job{})
+			if got := mustGet(t, c, "b1", "ns", &lll.EtcdSnapshot{}); got.Status.Phase != lll.EtcdSnapshotStatusPhaseStarted {
+				t.Errorf("phase after the Secret arrived = %q, want Started", got.Status.Phase)
 			}
 		})
+	}
+}
+
+// A Secret that never arrives must not keep the snapshot Pending forever.
+func TestSnapshotReconcile_MissingS3SecretFailsAfterTheWait(t *testing.T) {
+	cluster := &lll.EtcdCluster{ObjectMeta: metav1.ObjectMeta{Name: "c1", Namespace: "ns"}}
+	snapshot := s3Snapshot("b1", "c1")
+	snapshot.Status.Phase = lll.EtcdSnapshotStatusPhasePending
+	snapshot.CreationTimestamp = metav1.NewTime(metav1.Now().Add(-2 * snapshotSecretWaitTimeout))
+	c, s := newTestClient(t, cluster, snapshot)
+	r := &EtcdSnapshotReconciler{Client: c, Scheme: s, APIReader: c, OperatorImage: "operator:latest"}
+	reconcileSnapshot(t, r, "b1")
+	got := mustGet(t, c, "b1", "ns", &lll.EtcdSnapshot{})
+	if got.Status.Phase != lll.EtcdSnapshotStatusPhaseFailed {
+		t.Fatalf("phase = %q, want Failed", got.Status.Phase)
+	}
+	ready := meta.FindStatusCondition(got.Status.Conditions, lll.SnapshotReady)
+	if ready == nil || ready.Reason != "S3SecretMissing" || !strings.Contains(ready.Message, "Secret ns/s3-creds not found") {
+		t.Errorf("Ready = %+v, want reason S3SecretMissing naming the Secret", ready)
 	}
 }
