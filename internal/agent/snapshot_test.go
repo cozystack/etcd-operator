@@ -189,7 +189,7 @@ func TestUploadS3StreamMultipartNoChecksumTrailer(t *testing.T) {
 	endpoint, captured := startS3CaptureServer(t)
 
 	const bodySize = 12 << 20 // 12 MiB > 5 MiB part size ⇒ three parts ⇒ multipart branch
-	dest := destination{kind: "s3", s3Endpoint: endpoint, s3Bucket: "b", s3PathStyle: true}
+	dest := destination{kind: "s3", s3Endpoint: endpoint, s3Bucket: "b", s3PathStyle: true, s3AccessKey: "test", s3SecretKey: "test"}
 
 	size, sum, err := uploadS3Stream(context.Background(), dest, "k", bytes.NewReader(make([]byte, bodySize)), "test-uid")
 	if err != nil {
@@ -227,7 +227,7 @@ func TestUploadS3StreamSinglePartNoChecksumTrailer(t *testing.T) {
 	endpoint, captured := startS3CaptureServer(t)
 
 	const bodySize = 1 << 20 // 1 MiB < 5 MiB part size ⇒ single-part PutObject branch
-	dest := destination{kind: "s3", s3Endpoint: endpoint, s3Bucket: "b", s3PathStyle: true}
+	dest := destination{kind: "s3", s3Endpoint: endpoint, s3Bucket: "b", s3PathStyle: true, s3AccessKey: "test", s3SecretKey: "test"}
 
 	size, sum, err := uploadS3Stream(context.Background(), dest, "k", bytes.NewReader(make([]byte, bodySize)), "test-uid")
 	if err != nil {

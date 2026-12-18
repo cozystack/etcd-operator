@@ -336,12 +336,20 @@ func backupDestination(cfg *Config) lll.SnapshotLocation {
 			SubPath:   cfg.BackupPVCSubPath,
 		}}
 	}
-	return lll.SnapshotLocation{S3: &lll.S3SnapshotLocation{
-		Endpoint:             cfg.BackupS3Endpoint,
-		Bucket:               cfg.BackupS3Bucket,
-		Key:                  cfg.BackupS3Key,
-		Region:               cfg.BackupS3Region,
-		ForcePathStyle:       cfg.BackupS3ForcePathStyle,
-		CredentialsSecretRef: corev1.LocalObjectReference{Name: cfg.BackupS3CredentialsSecret},
-	}}
+	s3 := &lll.S3SnapshotLocation{
+		Endpoint:              cfg.BackupS3Endpoint,
+		Bucket:                cfg.BackupS3Bucket,
+		Key:                   cfg.BackupS3Key,
+		Region:                cfg.BackupS3Region,
+		ForcePathStyle:        cfg.BackupS3ForcePathStyle,
+		CredentialsSecretRef:  corev1.LocalObjectReference{Name: cfg.BackupS3CredentialsSecret},
+		InsecureSkipTLSVerify: cfg.BackupS3Insecure,
+	}
+	if cfg.BackupS3CASecret != "" {
+		s3.CASecretRef = &corev1.SecretKeySelector{
+			LocalObjectReference: corev1.LocalObjectReference{Name: cfg.BackupS3CASecret},
+			Key:                  cfg.BackupS3CAKey,
+		}
+	}
+	return lll.SnapshotLocation{S3: s3}
 }

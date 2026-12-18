@@ -48,6 +48,10 @@ var snapshotMarker = regexp.MustCompile(`snapshot uploaded: uri="(.+?)" size=(\d
 // requeueing forever and piling up Pending snapshots under a CronJob driver.
 const snapshotAuthLatchTimeout = 15 * time.Minute
 
+// snapshotSecretWaitTimeout bounds how long a snapshot waits for an S3 Secret
+// it refers to before failing.
+const snapshotSecretWaitTimeout = 15 * time.Minute
+
 // EtcdSnapshotReconciler reconciles EtcdSnapshot objects by running a snapshot Job.
 type EtcdSnapshotReconciler struct {
 	client.Client
@@ -158,6 +162,29 @@ func (r *EtcdSnapshotReconciler) Reconcile(ctx context.Context, req ctrl.Request
 			}
 			return r.fail(ctx, snapshot, "SnapshotJobLost",
 				"snapshot Job completed or was removed before its snapshot could be recorded; not re-running to avoid a duplicate snapshot")
+		}
+		// A Secret the Job cannot read holds its Pod in FailedMount or
+		// CreateContainerConfigError until activeDeadlineSeconds, and the
+		// snapshot then fails as DeadlineExceeded with no word of the Secret.
+		if s3 := snapshot.Spec.Destination.S3; s3 != nil {
+			missing, err := S3LocationSecretsMissing(ctx, r.APIReader, snapshot.Namespace, s3)
+			if err != nil {
+				return ctrl.Result{}, err
+			}
+			if missing != "" {
+				// A Secret applied alongside the snapshot, or synced in by
+				// another controller, may land a little later; wait for it
+				// as the Job's Pod would have, but name it.
+				if time.Since(snapshot.CreationTimestamp.Time) > snapshotSecretWaitTimeout {
+					return r.fail(ctx, snapshot, "S3SecretMissing",
+						fmt.Sprintf("%s after %s", missing, snapshotSecretWaitTimeout))
+				}
+				if _, err := r.setPhase(ctx, snapshot, lll.EtcdSnapshotStatusPhasePending,
+					metav1.ConditionFalse, "S3SecretMissing", missing); err != nil {
+					return ctrl.Result{}, err
+				}
+				return ctrl.Result{RequeueAfter: 10 * time.Second}, nil
+			}
 		}
 		job = buildSnapshotJob(snapshot, cluster, r.OperatorImage)
 		if err := controllerutil.SetControllerReference(snapshot, job, r.Scheme); err != nil {

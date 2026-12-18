@@ -134,7 +134,13 @@ bin/etcd-migrate --apply \
   --backup-s3-endpoint=https://s3.example.com \
   --backup-s3-bucket=etcd-migration \
   --backup-s3-credentials-secret=s3-creds   # needed in EVERY migrated namespace
+
+# Endpoint behind a private CA: add the bundle's Secret (key ca.crt unless
+# --backup-s3-ca-key says otherwise), also needed in EVERY migrated namespace:
+#   --backup-s3-ca-secret=s3-ca
 ```
+
+For an S3 endpoint behind a private CA, add `--backup-s3-ca-secret=<secret>` (a PEM bundle under `--backup-s3-ca-key`, `ca.crt` by default), which, like the credentials Secret, has to exist in every migrated namespace; `--backup-s3-insecure-skip-tls-verify` turns verification off instead, and the two cannot be combined.
 
 What gets migrated:
 

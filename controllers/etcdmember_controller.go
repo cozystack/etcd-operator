@@ -524,22 +524,34 @@ func (r *EtcdMemberReconciler) ensurePod(ctx context.Context, member *lll.EtcdMe
 		return err
 	}
 
-	// A seed carrying a restore spec needs the operator image for its restore
-	// init container. Refuse to create the Pod with an empty image — an
-	// unschedulable/empty-image Pod would brick cluster bootstrap with an
-	// opaque failure. Erroring here triggers the standard backoff requeue and
-	// surfaces a clear reason.
-	if member.Spec.Restore != nil && r.OperatorImage == "" {
-		return fmt.Errorf("member %q requests a restore but the operator image is not configured "+
-			"(set --operator-image / OPERATOR_IMAGE); refusing to create a seed Pod with an empty restore image", member.Name)
-	}
-
 	// A missing/unreadable parent is treated as "not formed": that can only
 	// happen before the cluster exists or while it is being deleted, and the
 	// member's own MemberID still guards the seed case independently.
 	clusterFormed := false
 	if cluster, cErr := r.clusterFor(ctx, member); cErr == nil {
 		clusterFormed = cluster.Status.ClusterID != ""
+	}
+
+	// A restore Secret the init container cannot read would leave the seed in
+	// ContainerCreating or CreateContainerConfigError with no deadline.
+	if restorePending(member, clusterFormed) && member.Spec.Restore.Source.S3 != nil {
+		missing, err := S3LocationSecretsMissing(ctx, r.Client, member.Namespace, member.Spec.Restore.Source.S3)
+		if err != nil {
+			return err
+		}
+		if missing != "" {
+			return fmt.Errorf("member %q restore source: %s", member.Name, missing)
+		}
+	}
+
+	// A seed carrying a restore spec needs the operator image for its restore
+	// init container. Refuse to create the Pod with an empty image — an
+	// unschedulable/empty-image Pod would brick cluster bootstrap with an
+	// opaque failure. Erroring here triggers the standard backoff requeue and
+	// surfaces a clear reason.
+	if restorePending(member, clusterFormed) && r.OperatorImage == "" {
+		return fmt.Errorf("member %q requests a restore but the operator image is not configured "+
+			"(set --operator-image / OPERATOR_IMAGE); refusing to create a seed Pod with an empty restore image", member.Name)
 	}
 
 	pod = r.buildPod(member, clusterFormed)
@@ -679,6 +691,17 @@ func optionFlags(o *lll.EtcdOptions) []string {
 		flags = append(flags, fmt.Sprintf("--snapshot-count=%d", *o.SnapshotCount))
 	}
 	return flags
+}
+
+// restorePending reports whether the seed still has to populate its data dir
+// from spec.restore. It reads the phase signals --initial-cluster-state does:
+// once the member has been seen in etcd's member list or the cluster has
+// latched a clusterID, an empty data dir is data loss rather than a pending
+// bootstrap, and restoring a snapshot into it would fork the cluster. Past
+// that point the restore's Secrets may be gone, so a recreated seed Pod must
+// not reference them.
+func restorePending(member *lll.EtcdMember, clusterFormed bool) bool {
+	return member.Spec.Restore != nil && member.Status.MemberID == "" && !clusterFormed
 }
 
 // buildPod renders a member's Pod. clusterFormed reports whether the parent
@@ -836,11 +859,11 @@ func (r *EtcdMemberReconciler) buildPod(member *lll.EtcdMember, clusterFormed bo
 
 	etcdImage := resolveEtcdImage(member, r.EtcdImageRepository)
 
-	// Restore initContainers: when the seed carries a restore spec, populate
-	// the data dir from the snapshot before etcd starts. The agent no-ops if
-	// the data dir is already initialized, so it's safe across Pod restarts.
+	// Restore initContainers: while the seed still bootstraps, populate the
+	// data dir from the snapshot before etcd starts. The agent no-ops if the
+	// data dir is already initialized, so it's safe across Pod restarts.
 	var initContainers []corev1.Container
-	if member.Spec.Restore != nil {
+	if restorePending(member, clusterFormed) {
 		ics, extraVols := restoreInitContainers(member, pAddr, r.OperatorImage, etcdImage)
 		initContainers = append(initContainers, ics...)
 		volumes = append(volumes, extraVols...)
@@ -963,21 +986,16 @@ func restoreInitContainers(member *lll.EtcdMember, peerAddr, operatorImage, etcd
 
 	switch {
 	case src.S3 != nil:
-		s3 := src.S3
-		env = append(env,
-			corev1.EnvVar{Name: "SNAPSHOT_DEST_KIND", Value: "s3"},
-			corev1.EnvVar{Name: "S3_ENDPOINT", Value: s3.Endpoint},
-			corev1.EnvVar{Name: "S3_BUCKET", Value: s3.Bucket},
-			corev1.EnvVar{Name: "S3_KEY", Value: s3.Key}, // exact object key for restore
-			corev1.EnvVar{Name: "S3_REGION", Value: s3.Region},
-			corev1.EnvVar{Name: "S3_FORCE_PATH_STYLE", Value: fmt.Sprintf("%t", s3.ForcePathStyle)},
-			corev1.EnvVar{Name: "AWS_ACCESS_KEY_ID", ValueFrom: &corev1.EnvVarSource{SecretKeyRef: &corev1.SecretKeySelector{
-				LocalObjectReference: s3.CredentialsSecretRef, Key: "AWS_ACCESS_KEY_ID",
-			}}},
-			corev1.EnvVar{Name: "AWS_SECRET_ACCESS_KEY", ValueFrom: &corev1.EnvVarSource{SecretKeyRef: &corev1.SecretKeySelector{
-				LocalObjectReference: s3.CredentialsSecretRef, Key: "AWS_SECRET_ACCESS_KEY",
-			}}},
-		)
+		s3Env, s3Vols, s3Mounts := S3LocationPodConfig(src.S3)
+		// The Pod that ran the restore keeps these references for life, and the
+		// kubelet re-runs init containers when it recreates the sandbox (node
+		// reboot). The agent skips an initialized data dir before it reads
+		// them, so optional lets the restore's Secrets go once it is done;
+		// before bootstrap ensurePod refuses to create the Pod without them.
+		markSecretRefsOptional(s3Env, s3Vols)
+		env = append(env, s3Env...)
+		vols = append(vols, s3Vols...)
+		mounts = append(mounts, s3Mounts...)
 	case src.PVC != nil:
 		env = append(env,
 			corev1.EnvVar{Name: "SNAPSHOT_DEST_KIND", Value: "pvc"},
@@ -1433,4 +1451,17 @@ func (r *EtcdMemberReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		Owns(&corev1.Pod{}).
 		Owns(&corev1.PersistentVolumeClaim{}).
 		Complete(r)
+}
+
+func markSecretRefsOptional(env []corev1.EnvVar, vols []corev1.Volume) {
+	for i := range env {
+		if vf := env[i].ValueFrom; vf != nil && vf.SecretKeyRef != nil {
+			vf.SecretKeyRef.Optional = ptrBool(true)
+		}
+	}
+	for i := range vols {
+		if vols[i].Secret != nil {
+			vols[i].Secret.Optional = ptrBool(true)
+		}
+	}
 }

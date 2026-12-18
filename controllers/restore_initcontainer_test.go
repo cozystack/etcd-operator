@@ -241,3 +241,164 @@ func TestBuildPod_RestoreInitContainerPVC(t *testing.T) {
 		t.Errorf("restore-src mount = %+v, want read-only", m)
 	}
 }
+
+func TestBuildPod_RestoreInitContainerS3PrivateCA(t *testing.T) {
+	restore := &lll.RestoreSpec{Source: lll.SnapshotLocation{
+		S3: &lll.S3SnapshotLocation{
+			Endpoint:             "https://minio.svc:9000",
+			Bucket:               "etcd",
+			Key:                  "snapshots/b1.db",
+			CredentialsSecretRef: corev1.LocalObjectReference{Name: "s3-creds"},
+			CASecretRef: &corev1.SecretKeySelector{
+				LocalObjectReference: corev1.LocalObjectReference{Name: "s3-ca"},
+				Key:                  "ca.crt",
+			},
+		},
+	}}
+	r := &EtcdMemberReconciler{Scheme: testScheme(t), OperatorImage: "operator:latest"}
+	pod := r.buildPod(seedMember(restore), false)
+
+	if _, ok := volumeByName(pod.Spec.Volumes, "s3-ca"); !ok {
+		t.Fatal("s3-ca volume missing from the restore Pod")
+	}
+	ic, ok := findInitContainer(pod, "restore")
+	if !ok {
+		t.Fatal("restore initContainer missing")
+	}
+	if _, ok := mountByName(ic.VolumeMounts, "s3-ca"); !ok {
+		t.Error("restore container does not mount s3-ca")
+	}
+	vals, _ := envMap(ic.Env)
+	if vals["S3_CA_FILE"] != "/etc/etcd-operator/s3-ca/ca.crt" {
+		t.Errorf("S3_CA_FILE = %q, want the mounted ca.crt", vals["S3_CA_FILE"])
+	}
+}
+
+// The Pod that ran the restore keeps its spec for life and re-runs its init
+// containers when the kubelet recreates the sandbox. With required Secret
+// references, deleting the restore's Secrets after bootstrap would stick that
+// Pod in Init on the next node reboot, although the agent no-ops then.
+func TestBuildPod_RestoreSecretReferencesAreOptional(t *testing.T) {
+	restore := &lll.RestoreSpec{Source: lll.SnapshotLocation{
+		S3: &lll.S3SnapshotLocation{
+			Endpoint:             "https://minio.svc:9000",
+			Bucket:               "etcd",
+			Key:                  "snapshots/b1.db",
+			CredentialsSecretRef: corev1.LocalObjectReference{Name: "s3-creds"},
+			CASecretRef: &corev1.SecretKeySelector{
+				LocalObjectReference: corev1.LocalObjectReference{Name: "s3-ca"},
+				Key:                  "ca.crt",
+			},
+		},
+	}}
+	r := &EtcdMemberReconciler{Scheme: testScheme(t), OperatorImage: "operator:latest"}
+	pod := r.buildPod(seedMember(restore), false)
+	v, ok := volumeByName(pod.Spec.Volumes, "s3-ca")
+	if !ok || v.Secret == nil || v.Secret.Optional == nil || !*v.Secret.Optional {
+		t.Errorf("s3-ca volume = %+v, want an optional Secret volume", v)
+	}
+	refs := 0
+	for _, ic := range pod.Spec.InitContainers {
+		for _, e := range ic.Env {
+			if e.ValueFrom == nil || e.ValueFrom.SecretKeyRef == nil {
+				continue
+			}
+			refs++
+			if o := e.ValueFrom.SecretKeyRef.Optional; o == nil || !*o {
+				t.Errorf("init container %s reads %s from a required Secret", ic.Name, e.Name)
+			}
+		}
+	}
+	if refs == 0 {
+		t.Error("no init container reads the credentials Secret")
+	}
+}
+
+// Before bootstrap a restore Secret the init container cannot read would hold
+// the seed in ContainerCreating with no deadline, so the Pod waits for it.
+// After bootstrap the Pod no longer reads it, and must not wait.
+func TestEnsurePod_WaitsForTheRestoreSecretsUntilBootstrap(t *testing.T) {
+	restore := &lll.RestoreSpec{Source: lll.SnapshotLocation{
+		S3: &lll.S3SnapshotLocation{
+			Endpoint:             "https://minio.svc:9000",
+			Bucket:               "etcd",
+			Key:                  "snapshots/b1.db",
+			CredentialsSecretRef: corev1.LocalObjectReference{Name: "s3-creds"},
+		},
+	}}
+	for name, memberID := range map[string]string{"pending": "", "bootstrapped": "ae36f238164a08ad"} {
+		t.Run(name, func(t *testing.T) {
+			m := seedMember(restore)
+			m.UID = types.UID("uid-c1-0")
+			m.Status.MemberID = memberID
+			c, _ := newTestClient(t, m)
+			r := &EtcdMemberReconciler{Client: c, Scheme: testScheme(t), OperatorImage: "operator:latest"}
+			err := r.ensurePod(context.Background(), m)
+			pod := &corev1.Pod{}
+			getErr := c.Get(context.Background(), types.NamespacedName{Namespace: "ns", Name: "c1-0"}, pod)
+			if memberID == "" {
+				if err == nil || !strings.Contains(err.Error(), "Secret ns/s3-creds not found") {
+					t.Errorf("ensurePod = %v, want an error naming the credentials Secret", err)
+				}
+				if !apierrors.IsNotFound(getErr) {
+					t.Errorf("seed Pod created without its restore Secret (get: %v)", getErr)
+				}
+				return
+			}
+			if err != nil || getErr != nil {
+				t.Errorf("bootstrapped member: ensurePod = %v, get Pod = %v; want the Pod created", err, getErr)
+			}
+		})
+	}
+}
+
+// spec.restore is never cleared, so the seed Pod is rebuilt from it on every
+// drain or eviction. Once the member has bootstrapped, that Pod must not
+// reference the restore's Secrets: deleting them after a restore is expected,
+// and a Pod still mounting the CA, or reading the credentials into env, would
+// stick in ContainerCreating.
+func TestBuildPod_NoRestoreAfterBootstrap(t *testing.T) {
+	restore := &lll.RestoreSpec{Source: lll.SnapshotLocation{
+		S3: &lll.S3SnapshotLocation{
+			Endpoint:             "https://minio.svc:9000",
+			Bucket:               "etcd",
+			Key:                  "snapshots/b1.db",
+			CredentialsSecretRef: corev1.LocalObjectReference{Name: "s3-creds"},
+			CASecretRef: &corev1.SecretKeySelector{
+				LocalObjectReference: corev1.LocalObjectReference{Name: "s3-ca"},
+				Key:                  "ca.crt",
+			},
+		},
+	}}
+	r := &EtcdMemberReconciler{Scheme: testScheme(t), OperatorImage: "operator:latest"}
+	cases := map[string]struct {
+		memberID      string
+		clusterFormed bool
+	}{
+		"seen in the member list": {memberID: "ae36f238164a08ad"},
+		"cluster formed":          {clusterFormed: true},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			m := seedMember(restore)
+			m.Status.MemberID = tc.memberID
+			pod := r.buildPod(m, tc.clusterFormed)
+			if names := initContainerNames(pod); len(names) != 0 {
+				t.Errorf("init containers = %v, want none once bootstrapped", names)
+			}
+			if _, ok := volumeByName(pod.Spec.Volumes, "s3-ca"); ok {
+				t.Error("s3-ca volume still rendered once bootstrapped")
+			}
+			for _, c := range pod.Spec.Containers {
+				for _, e := range c.Env {
+					if e.ValueFrom != nil && e.ValueFrom.SecretKeyRef != nil && e.ValueFrom.SecretKeyRef.Name == "s3-creds" {
+						t.Errorf("container %s still reads %s from the credentials Secret", c.Name, e.Name)
+					}
+				}
+			}
+		})
+	}
+	if _, ok := findInitContainer(r.buildPod(seedMember(restore), false), "restore"); !ok {
+		t.Error("a seed that has not bootstrapped lost its restore init container")
+	}
+}

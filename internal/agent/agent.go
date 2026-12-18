@@ -19,13 +19,18 @@ import (
 	"context"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/pem"
 	"fmt"
+	"io"
+	"net/http"
 	"os"
 	"strings"
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
+	awshttp "github.com/aws/aws-sdk-go-v2/aws/transport/http"
 	awsconfig "github.com/aws/aws-sdk-go-v2/config"
+	"github.com/aws/aws-sdk-go-v2/credentials"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	clientv3 "go.etcd.io/etcd/client/v3"
 )
@@ -68,6 +73,10 @@ const (
 	envS3Key        = "S3_KEY"
 	envS3Region     = "S3_REGION"
 	envS3PathStyle  = "S3_FORCE_PATH_STYLE"
+	envS3CAFile     = "S3_CA_FILE"                  // PEM bundle trusted on top of the system roots
+	envS3Insecure   = "S3_INSECURE_SKIP_TLS_VERIFY" // "true" turns off endpoint certificate checks
+	envS3AccessKey  = "AWS_ACCESS_KEY_ID"
+	envS3SecretKey  = "AWS_SECRET_ACCESS_KEY"
 	envPVCMountPath = "PVC_MOUNT_PATH" // where the destination/source PVC is mounted
 	envPVCSubPath   = "PVC_SUBPATH"
 
@@ -92,6 +101,10 @@ type destination struct {
 	s3Key       string // object-key prefix
 	s3Region    string
 	s3PathStyle bool
+	s3CAFile    string
+	s3Insecure  bool
+	s3AccessKey string
+	s3SecretKey string
 	pvcMount    string
 	pvcSubPath  string
 }
@@ -104,6 +117,10 @@ func loadDestination() (destination, error) {
 		s3Key:       os.Getenv(envS3Key),
 		s3Region:    os.Getenv(envS3Region),
 		s3PathStyle: os.Getenv(envS3PathStyle) == "true",
+		s3CAFile:    os.Getenv(envS3CAFile),
+		s3Insecure:  os.Getenv(envS3Insecure) == "true",
+		s3AccessKey: os.Getenv(envS3AccessKey),
+		s3SecretKey: os.Getenv(envS3SecretKey),
 		pvcMount:    os.Getenv(envPVCMountPath),
 		pvcSubPath:  os.Getenv(envPVCSubPath),
 	}
@@ -111,6 +128,12 @@ func loadDestination() (destination, error) {
 	case "s3":
 		if d.s3Bucket == "" || d.s3Endpoint == "" {
 			return d, fmt.Errorf("s3 destination requires %s and %s", envS3Endpoint, envS3Bucket)
+		}
+		// The restore init container reads the credentials Secret as
+		// optional, so a Secret deleted under a retrying restore leaves these
+		// empty rather than failing the container.
+		if d.s3AccessKey == "" || d.s3SecretKey == "" {
+			return d, fmt.Errorf("s3 destination requires %s and %s; is the Secret named by s3.credentialsSecretRef missing either key?", envS3AccessKey, envS3SecretKey)
 		}
 	case "pvc":
 		if d.pvcMount == "" {
@@ -181,15 +204,27 @@ func (d destination) localPath(name string) string {
 const s3RequestChecksumCalculation = aws.RequestChecksumCalculationWhenRequired
 
 // s3Client builds an S3 client honoring a custom endpoint, region and
-// path-style addressing. Credentials come from AWS_ACCESS_KEY_ID /
-// AWS_SECRET_ACCESS_KEY in the environment (loaded by the default config
-// chain). Used by BOTH the upload (snapshot) and download (restore) paths.
+// path-style addressing. Credentials are the location's own keys only: the
+// default chain would fall through to a shared profile, container credentials
+// or the node's instance role. Used by BOTH the upload (snapshot) and download
+// (restore) paths.
 func (d destination) s3Client(ctx context.Context) (*s3.Client, error) {
 	region := d.s3Region
 	if region == "" {
 		region = "us-east-1" // many S3-compatible endpoints ignore it but the SDK needs one
 	}
-	cfg, err := awsconfig.LoadDefaultConfig(ctx, awsconfig.WithRegion(region))
+	opts := []func(*awsconfig.LoadOptions) error{
+		awsconfig.WithRegion(region),
+		awsconfig.WithCredentialsProvider(credentials.NewStaticCredentialsProvider(d.s3AccessKey, d.s3SecretKey, "")),
+	}
+	httpClient, err := d.s3HTTPClient()
+	if err != nil {
+		return nil, err
+	}
+	if httpClient != nil {
+		opts = append(opts, awsconfig.WithHTTPClient(httpClient))
+	}
+	cfg, err := awsconfig.LoadDefaultConfig(ctx, opts...)
 	if err != nil {
 		return nil, fmt.Errorf("load aws config: %w", err)
 	}
@@ -213,6 +248,69 @@ func (d destination) s3Client(ctx context.Context) (*s3.Client, error) {
 		// objects it wrote there is nothing to validate and the setting is inert.
 		// Left alone because there is no reason to change it, not because it
 		// protects anything.
+	}), nil
+}
+
+// caBundleError explains a bundle AppendCertsFromPEM added nothing from: it
+// skips a CERTIFICATE block it cannot parse without saying so, and that parse
+// error (an EC key with explicit curve parameters, say) is the one to report.
+func caBundleError(path string, bundle []byte) error {
+	for rest := bundle; ; {
+		var blk *pem.Block
+		blk, rest = pem.Decode(rest)
+		if blk == nil {
+			return fmt.Errorf("S3 CA bundle %s holds no PEM certificate", path)
+		}
+		if blk.Type != "CERTIFICATE" {
+			continue
+		}
+		if _, err := x509.ParseCertificate(blk.Bytes); err != nil {
+			return fmt.Errorf("S3 CA bundle %s: parse certificate: %w", path, err)
+		}
+	}
+}
+
+// systemCertPool is the base the S3 CA bundle is added to; a variable so a
+// test can stand in for the platform roots.
+var systemCertPool = x509.SystemCertPool
+
+// warnings receives what the agent reports without failing; a variable so a
+// test can read it.
+var warnings io.Writer = os.Stderr
+
+// s3HTTPClient returns the HTTP client for an endpoint that needs its own TLS
+// trust, or nil to keep the SDK default. The private CA is added to the system
+// roots rather than replacing them, so a bundle holding only the private CA
+// still lets the same agent reach a public endpoint.
+func (d destination) s3HTTPClient() (*awshttp.BuildableClient, error) {
+	if d.s3CAFile == "" && !d.s3Insecure {
+		return nil, nil
+	}
+	tlsCfg := &tls.Config{MinVersion: tls.VersionTLS12}
+	if d.s3Insecure {
+		tlsCfg.InsecureSkipVerify = true //nolint:gosec // explicit opt-in on the S3 location
+		_, _ = fmt.Fprintf(warnings, "warning: %s=true: the certificate of %s is not verified, so whoever can intercept the connection can read the snapshot, or, on restore, serve one etcd bootstraps from\n",
+			envS3Insecure, d.s3Endpoint)
+	}
+	if d.s3CAFile != "" {
+		bundle, err := os.ReadFile(d.s3CAFile)
+		if err != nil {
+			return nil, fmt.Errorf("read S3 CA bundle: %w", err)
+		}
+		// Falling back to the bundle alone would contradict "in addition to
+		// the system roots" and show up as an unrelated x509 error on a
+		// public endpoint.
+		pool, err := systemCertPool()
+		if err != nil {
+			return nil, fmt.Errorf("load the system roots to add the S3 CA bundle to: %w", err)
+		}
+		if !pool.AppendCertsFromPEM(bundle) {
+			return nil, caBundleError(d.s3CAFile, bundle)
+		}
+		tlsCfg.RootCAs = pool
+	}
+	return awshttp.NewBuildableClient().WithTransportOptions(func(tr *http.Transport) {
+		tr.TLSClientConfig = tlsCfg
 	}), nil
 }
 
