@@ -11,6 +11,7 @@ You may obtain a copy of the License at
 package agent
 
 import (
+	"bytes"
 	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
@@ -19,6 +20,7 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/pem"
+	"errors"
 	"math/big"
 	"net"
 	"net/http"
@@ -183,5 +185,44 @@ func TestLoadDestinationS3TLS(t *testing.T) {
 	}
 	if d.s3CAFile != "/etc/etcd-operator/s3-ca/ca.crt" || !d.s3Insecure {
 		t.Fatalf("destination = %+v, want the CA file and insecure set", d)
+	}
+}
+
+// Without the system roots the agent would trust the bundle alone, and a
+// public endpoint would fail with an x509 error that says nothing of why.
+func TestS3ClientReportsUnavailableSystemRoots(t *testing.T) {
+	_, caFile := privateCAEndpoint(t)
+	orig := systemCertPool
+	systemCertPool = func() (*x509.CertPool, error) { return nil, errors.New("no roots here") }
+	t.Cleanup(func() { systemCertPool = orig })
+	_, err := destination{kind: "s3", s3Endpoint: "https://s3.example.com", s3CAFile: caFile}.s3HTTPClient()
+	if err == nil || !strings.Contains(err.Error(), "no roots here") {
+		t.Fatalf("s3HTTPClient error = %v, want the system roots failure", err)
+	}
+}
+
+// Skipping verification on restore lets whoever intercepts the connection
+// choose the data etcd bootstraps from, so the agent says so where the
+// operator of the Pod will look.
+func TestS3ClientWarnsWhenVerificationIsOff(t *testing.T) {
+	for name, insecure := range map[string]bool{"insecure": true, "verified": false} {
+		t.Run(name, func(t *testing.T) {
+			var out bytes.Buffer
+			orig := warnings
+			warnings = &out
+			t.Cleanup(func() { warnings = orig })
+			_, caFile := privateCAEndpoint(t)
+			d := destination{kind: "s3", s3Endpoint: "https://s3.example.com", s3Insecure: insecure}
+			if !insecure {
+				d.s3CAFile = caFile
+			}
+			if _, err := d.s3HTTPClient(); err != nil {
+				t.Fatalf("s3HTTPClient: %v", err)
+			}
+			warned := strings.Contains(out.String(), envS3Insecure+"=true") && strings.Contains(out.String(), "restore")
+			if warned != insecure {
+				t.Errorf("warning written = %v, want %v; got %q", warned, insecure, out.String())
+			}
+		})
 	}
 }

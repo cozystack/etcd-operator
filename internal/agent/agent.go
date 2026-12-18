@@ -21,6 +21,7 @@ import (
 	"crypto/x509"
 	"encoding/pem"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"strings"
@@ -256,6 +257,10 @@ func caBundleError(path string, bundle []byte) error {
 // test can stand in for the platform roots.
 var systemCertPool = x509.SystemCertPool
 
+// warnings receives what the agent reports without failing; a variable so a
+// test can read it.
+var warnings io.Writer = os.Stderr
+
 // s3HTTPClient returns the HTTP client for an endpoint that needs its own TLS
 // trust, or nil to keep the SDK default. The private CA is added to the system
 // roots rather than replacing them, so a bundle holding only the private CA
@@ -267,15 +272,20 @@ func (d destination) s3HTTPClient() (*awshttp.BuildableClient, error) {
 	tlsCfg := &tls.Config{MinVersion: tls.VersionTLS12}
 	if d.s3Insecure {
 		tlsCfg.InsecureSkipVerify = true //nolint:gosec // explicit opt-in on the S3 location
+		_, _ = fmt.Fprintf(warnings, "warning: %s=true: the certificate of %s is not verified, so whoever can intercept the connection can read the snapshot, or, on restore, serve one etcd bootstraps from\n",
+			envS3Insecure, d.s3Endpoint)
 	}
 	if d.s3CAFile != "" {
 		bundle, err := os.ReadFile(d.s3CAFile)
 		if err != nil {
 			return nil, fmt.Errorf("read S3 CA bundle: %w", err)
 		}
+		// Falling back to the bundle alone would contradict "in addition to
+		// the system roots" and show up as an unrelated x509 error on a
+		// public endpoint.
 		pool, err := systemCertPool()
-		if err != nil || pool == nil {
-			pool = x509.NewCertPool()
+		if err != nil {
+			return nil, fmt.Errorf("load the system roots to add the S3 CA bundle to: %w", err)
 		}
 		if !pool.AppendCertsFromPEM(bundle) {
 			return nil, caBundleError(d.s3CAFile, bundle)
