@@ -26,6 +26,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	lll "github.com/cozystack/etcd-operator/api/v1alpha2"
+	"github.com/cozystack/etcd-operator/controllers"
 	"github.com/cozystack/etcd-operator/internal/etcdclient"
 	"github.com/cozystack/etcd-operator/internal/migrate"
 	"github.com/cozystack/etcd-operator/internal/portforward"
@@ -107,6 +108,15 @@ func backupOne(ctx context.Context, cfg *Config, kube kubernetes.Interface,
 		return fmt.Errorf("read snapshot Job: %w", getErr)
 	}
 
+	if dest.S3 != nil {
+		missing, err := controllers.S3LocationSecretsMissing(ctx, c, lc.Namespace, dest.S3)
+		if err != nil {
+			return fmt.Errorf("check backup Secrets: %w", err)
+		}
+		if missing != "" {
+			return fmt.Errorf("backup destination: %s", missing)
+		}
+	}
 	if err := c.Create(ctx, job); err != nil {
 		return fmt.Errorf("create snapshot Job: %w", err)
 	}
